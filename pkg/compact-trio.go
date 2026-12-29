@@ -216,6 +216,9 @@ type compactTrioProgress struct {
 	// boundaryBefore is the compaction count read immediately before
 	// `/compact` was sent. Only meaningful from step 2 on.
 	boundaryBefore int
+	// inboxItemID is the current step's item in the session inbox, "" before it was
+	// posted. A command waits there until the running turn is over.
+	inboxItemID string
 }
 
 // Run advances the sequence on every tick until cancellation.
@@ -1116,6 +1119,40 @@ func (j *compactTrioJob) resolvePane(
 	return 0, verdict
 }
 
+// prepareStep reports whether the next command may be sent now, and records what the
+// steps after it compare with.
+func (j *compactTrioJob) prepareStep(
+	ctx context.Context,
+	target compactTrioTarget,
+	pane int,
+	progress *compactTrioProgress,
+) bool {
+	open, why := j.gateOpen(ctx, target.sessionID, pane, progress)
+	if !open {
+		if j.overdue(progress) {
+			j.giveUp(ctx, target, progress, why)
+		}
+		return false
+	}
+	// ⚠️ The auto path persists `running` before the FIRST command: a re-arm that
+	// cleared the pending entry in between refuses the send, and a sub-threshold
+	// reading produced by the compaction itself cannot drop the in-flight
+	// sequence (Clear keeps a running entry).
+	if !j.startIfNeeded(ctx, target, progress) {
+		return false
+	}
+	// ⚠️ The boundary count is read immediately BEFORE `/compact` is sent, so
+	// the wait after it counts only the boundary that command produces.
+	if progress.step == 1 {
+		boundaries, ok := j.transcripts.CompactionBoundaries(target.sessionID)
+		if !ok {
+			return false
+		}
+		progress.boundaryBefore = boundaries
+	}
+	return true
+}
+
 // step sends the next command when its gate is open, or records why it waited.
 func (j *compactTrioJob) step(
 	ctx context.Context,
@@ -1125,30 +1162,14 @@ func (j *compactTrioJob) step(
 	progress *compactTrioProgress,
 ) {
 	command := CompactTrioCommands[progress.step]
-	open, why := j.gateOpen(ctx, target.sessionID, pane, progress)
-	if !open {
-		if j.overdue(progress) {
-			j.giveUp(ctx, target, progress, why)
-		}
+	// A command that is in the session inbox is only asked about: it may be running,
+	// and the boundary it produces must not be counted as one from before.
+	if progress.inboxItemID == "" && !j.prepareStep(ctx, target, pane, progress) {
 		return
 	}
-	// ⚠️ The auto path persists `running` before the FIRST command: a re-arm that
-	// cleared the pending entry in between refuses the send, and a sub-threshold
-	// reading produced by the compaction itself cannot drop the in-flight
-	// sequence (Clear keeps a running entry).
-	if !j.startIfNeeded(ctx, target, progress) {
-		return
-	}
-	// ⚠️ The boundary count is read immediately BEFORE `/compact` is sent, so
-	// the wait after it counts only the boundary that command produces.
-	if progress.step == 1 {
-		boundaries, ok := j.transcripts.CompactionBoundaries(target.sessionID)
-		if !ok {
-			return
-		}
-		progress.boundaryBefore = boundaries
-	}
+	delivery.InboxItemID = progress.inboxItemID
 	verdict, why := j.carrier.TypeIntoPane(ctx, delivery, command, true)
+	progress.inboxItemID = delivery.InboxItemID
 	switch verdict {
 	case DeliveryOK:
 		// One record PER SEND, naming the command and the pane. This is the
@@ -1162,13 +1183,17 @@ func (j *compactTrioJob) step(
 			len(CompactTrioCommands),
 		)
 		progress.step++
+		progress.inboxItemID = ""
 		progress.waitingSince = j.currentDateTimeGetter.Now()
 		if progress.step >= len(CompactTrioCommands) {
 			j.finishDelivered(ctx, target, pane)
 		}
 	case DeliveryRetry, DeliveryBusy:
-		// Nothing was sent, so the position is unchanged and the ceiling applies
-		// on a later tick.
+		// The session does not have the command yet, so the position is unchanged.
+		// Before it was handed over, the ceiling applies on a later tick.
+		if progress.inboxItemID != "" && j.overdue(progress) {
+			j.giveUp(ctx, target, progress, why)
+		}
 	default:
 		glog.V(2).Infof(
 			"job=compact-trio action=stop item=%s command=%s step=%d/%d verdict=%s reason=%q",
@@ -1381,6 +1406,7 @@ func (j *compactTrioJob) giveUp(
 		why,
 	)
 	progress.step = 0
+	progress.inboxItemID = ""
 	progress.boundaryBefore = 0
 	progress.waitingSince = j.currentDateTimeGetter.Now()
 }

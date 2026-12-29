@@ -104,6 +104,8 @@ type PaneDelivery struct {
 	// verdict can tell a permission gate (which resolves when its turn ends)
 	// from a question (whose answer is genuinely undelivered).
 	AnswerMechanism AnswerMechanism
+	// InboxItemID is the session inbox's item for this delivery, or "".
+	InboxItemID string
 	// PendingLine is the exact line already typed into the pane, or "".
 	PendingLine string
 	// PendingAt is the transcript byte mark taken before that line was typed.
@@ -316,7 +318,7 @@ func NewPaneCarrier(
 	transcripts TranscriptReader,
 	intents SubmitIntentStore,
 	typedLines PaneTypedLineStore,
-) PaneCarrierAndLocator {
+) TabCarrier {
 	return &paneCarrier{
 		writer:             writer,
 		transcripts:        transcripts,

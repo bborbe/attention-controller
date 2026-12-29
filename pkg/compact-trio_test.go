@@ -27,6 +27,8 @@ type trioCarrier struct {
 	verdict pkg.DeliveryVerdict
 	// typing, when set, is what TypeIntoPane answers without recording a send.
 	typing pkg.DeliveryVerdict
+	// queueing, when set, makes the session inbox hold every command.
+	queueing bool
 }
 
 func (c *trioCarrier) AcquireTyping(_ string) (func(), bool) { return func() {}, true }
@@ -39,6 +41,17 @@ func (c *trioCarrier) TypeIntoPane(
 ) (pkg.DeliveryVerdict, string) {
 	if c.typing != "" {
 		return c.typing, "scripted"
+	}
+	if delivery.InboxItemID == "" && c.queueing {
+		delivery.InboxItemID = "item"
+		c.sent = append(c.sent, text)
+		return pkg.DeliveryBusy, "waits in the session inbox"
+	}
+	if delivery.InboxItemID != "" {
+		if c.queueing {
+			return pkg.DeliveryBusy, "waits in the session inbox"
+		}
+		return pkg.DeliveryOK, "ran"
 	}
 	c.sent = append(c.sent, text)
 	c.bare = append(c.bare, bare)
@@ -240,6 +253,33 @@ var _ = Describe("compact trio", func() {
 			now.Add(-2*stdtime.Minute),
 		)
 		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+	})
+
+	It("TestTrioCountsTheBoundaryOfAQueuedCompact — /compact waited in the session inbox", func() {
+		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+		advance := func() {
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			now = now.Add(pkg.CompactTrioQuiet)
+		}
+		advance()
+		carrier.queueing = true
+		advance()
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+		// It runs before the job asks again. A session that is busy must not stop the
+		// job from asking, and the new boundary is not one from before.
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		writer.composer = pkg.ComposerBusy
+		advance()
+		carrier.queueing = false
+		advance()
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+		writer.composer = pkg.ComposerEmpty
+		advance()
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 	})
 
