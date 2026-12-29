@@ -152,5 +152,51 @@ var _ = Describe("transcript continuation proof", func() {
 			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeFalse())
 		})
 
+		It("keeps the asker's own transcript read unchanged: a timestamp-less record still matches", func() {
+			// A mid-turn delivery can be recorded in a record with no timestamp
+			// (api-request-blob). The continued-transcript floor must not apply to
+			// the asker's own transcript: hiding this record would re-type an
+			// answer that already landed.
+			blob := `{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"` + line + `"}]}}` + "\n"
+			writeTranscript(root, asker, blob)
+
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeTrue())
+		})
+
+		It("reports an unclear chain when several successors are named", func() {
+			writeTranscript(root, asker,
+				continuationLine(t0, asker, cont)+continuationLine(t0.Add(time.Minute), asker, cont2))
+
+			Expect(reader.continuationChain(asker).Clear).To(BeFalse())
+		})
+
+		It("reports an unclear chain when the continued transcript is missing", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+
+			Expect(reader.continuationChain(asker).Clear).To(BeFalse())
+		})
+	})
+
+	Describe("PollAnsweredAcrossContinuation", func() {
+		const itemID = "abcdef0123456789"
+		pollUse := `{"type":"assistant","timestamp":"2026-12-29T11:25:33.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"attention-ask poll abcdef0123456789"}}]}}` + "\n"
+		pollResult := `{"type":"user","timestamp":"2026-12-29T11:25:33.500Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ANSWERED: option: allow"}]}}` + "\n"
+
+		It("finds a poll ANSWERED result in the continued transcript", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			writeTranscript(root, cont, pollUse+pollResult)
+
+			Expect(reader.PollAnswered(asker, itemID, answerAt)).To(BeFalse())
+			Expect(reader.PollAnsweredAcrossContinuation(asker, itemID, answerAt)).To(BeTrue())
+		})
+
+		It("does not count a poll result copied from before the continuation", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			writeTranscript(root, cont, pollUse+pollResult)
+
+			Expect(reader.PollAnsweredAcrossContinuation(
+				asker, itemID, t0.Add(10*time.Minute),
+			)).To(BeFalse())
+		})
 	})
 })

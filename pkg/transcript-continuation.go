@@ -275,9 +275,12 @@ func (r *transcriptReader) holdsLineInSegment(
 	if seg.Path == "" {
 		return false
 	}
-	if index == 0 && since != nil {
-		// The asker's own transcript: the byte mark (positive, or zero for the
-		// wide tail) applies exactly as before.
+	if index == 0 {
+		// ⚠️ The asker's own transcript keeps its unchanged read: the byte mark
+		// (positive, or zero for the wide tail) or the narrow tail when since is
+		// nil, with NO timestamp floor. A mid-turn delivery can be recorded in a
+		// record with no timestamp at all (api-request-blob), and a floor would
+		// reject it — hiding a delivery that already landed and re-typing it.
 		return r.holdsLineAt(seg.Path, line, since)
 	}
 	floor := notBefore
