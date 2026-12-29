@@ -24,6 +24,9 @@ const (
 	// inboxLineExpiry is for lines that are handed over once and not asked about
 	// again.
 	inboxLineExpiry = 6 * time.Hour
+	// inboxTypingTurn is the longest turn claude-wrapper lends. Answering a menu
+	// takes a few seconds.
+	inboxTypingTurn = 60 * time.Second
 )
 
 // TabCarrier is what the inbox carrier still needs from the pane carrier: finding a
@@ -36,20 +39,16 @@ type TabCarrier interface {
 	JoinedComposerReader
 	sessionPaneResolver
 	dtachFallbackLocator
-	SetAnswerGuard(guard DeliveryAnswerGuard)
-	// ParkedSession reports whether an interactive session is parked on this one,
-	// which was continued under a new id.
-	ParkedSession(ctx context.Context, sessionID string) ParkedSessionState
+	// NewestSession returns the id a continued session goes on under, or the given id.
+	NewestSession(sessionID string) string
 }
 
-// NewInboxCarrier creates a carrier that hands every message to the session inbox of
-// claude-wrapper, which delivers one at a time and proves it from the session's
-// transcript.
+// NewInboxCarrier creates a carrier that never types. Every message goes to the
+// session inbox of claude-wrapper, which delivers one at a time and proves it from
+// the session's transcript.
 //
-// panes answers everything that is not a delivery. It types in one case only: when an
-// interactive session is parked on the target. The terminal then belongs to one
-// session and the transcript to another, which the inbox cannot follow. It does not
-// type when the inbox cannot be reached: a message the inbox may have accepted would
+// panes answers everything that is not a delivery. Its TypeIntoPane is not used, not
+// even when the inbox cannot be reached: a message the inbox may have accepted would
 // arrive twice.
 func NewInboxCarrier(inbox SessionInbox, panes TabCarrier, sessions SessionEntryReader) PaneCarrierAndLocator {
 	return &inboxCarrier{TabCarrier: panes, inbox: inbox, sessions: sessions}
@@ -67,10 +66,46 @@ type inboxCarrier struct {
 	guard    DeliveryAnswerGuard
 }
 
-// SetAnswerGuard installs the guard that is asked before an answer is posted or typed.
-func (c *inboxCarrier) SetAnswerGuard(guard DeliveryAnswerGuard) {
-	c.guard = guard
-	c.TabCarrier.SetAnswerGuard(guard)
+// SetAnswerGuard installs the guard that is asked before an answer is posted.
+func (c *inboxCarrier) SetAnswerGuard(guard DeliveryAnswerGuard) { c.guard = guard }
+
+// AcquireTyping takes the turn to press keys in a session, for an open menu. It
+// holds the lock of claude-wrapper as well, so that the inbox does not type between
+// two keys.
+func (c *inboxCarrier) AcquireTyping(sessionID string) (func(), bool) {
+	release, ok := c.TabCarrier.AcquireTyping(sessionID)
+	if !ok {
+		return nil, false
+	}
+	ctx := context.Background()
+	target, _ := c.target(ctx, sessionID)
+	turnID, status, ok := c.inbox.TakeTypingTurn(ctx, target, inboxTypingTurn)
+	if ok && status == http.StatusNotFound {
+		// The inbox does not type into this session either.
+		return release, true
+	}
+	if !ok || turnID == "" {
+		glog.V(2).Infof("carrier=session-inbox session=%s typing turn refused, status=%d", shortID(target), status)
+		release()
+		return nil, false
+	}
+	return func() {
+		if !c.inbox.ReturnTypingTurn(ctx, target, turnID) {
+			glog.Warningf("carrier=session-inbox session=%s typing turn was over before it was returned", shortID(target))
+		}
+		release()
+	}, true
+}
+
+// target returns the session a message goes to, and whether that is a live tab here.
+// A continued session is addressed by its newest id: its terminal shows that one.
+func (c *inboxCarrier) target(ctx context.Context, sessionID string) (string, bool) {
+	for _, candidate := range []string{c.NewestSession(sessionID), sessionID} {
+		if entry, ok := c.sessions.SessionEntry(ctx, candidate); ok && entry.Entrypoint == "cli" {
+			return candidate, true
+		}
+	}
+	return sessionID, false
 }
 
 // TypeIntoPane hands the message to the inbox. The name is the interface's.
@@ -84,12 +119,6 @@ func (c *inboxCarrier) TypeIntoPane(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
-	switch c.ParkedSession(ctx, delivery.SessionID) {
-	case ParkedSessionFound:
-		return c.TabCarrier.TypeIntoPane(ctx, delivery, text, bare)
-	case ParkedSessionLookupFailed:
-		return DeliveryRetry, "parked-session lookup failed for session " + shortID(delivery.SessionID) + " — retrying"
-	}
 	verdict, reason := c.deliver(ctx, delivery, text, bare)
 	glog.V(2).Infof(
 		"carrier=session-inbox item=%s session=%s inbox_item=%s verdict=%s reason=%q",
@@ -104,7 +133,8 @@ func (c *inboxCarrier) deliver(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
-	if entry, ok := c.sessions.SessionEntry(ctx, delivery.SessionID); !ok || entry.Entrypoint != "cli" {
+	target, ok := c.target(ctx, delivery.SessionID)
+	if !ok {
 		// Headless sessions keep their own arm, which also handles permissions and
 		// resumes a session that has ended.
 		return c.noTab(ctx, delivery)
@@ -118,10 +148,10 @@ func (c *inboxCarrier) deliver(
 		message.Text = inboxAnswerLine(delivery, text)
 		message.AnswerID = inboxAnswerID(delivery)
 		message.ExpiresIn = inboxAnswerExpiry
-	} else if item, ok := c.earlier(ctx, delivery, message.Text); ok {
+	} else if item, ok := c.earlier(ctx, target, delivery, message.Text); ok {
 		return inboxVerdict(item, needsProof)
 	}
-	item, status, refusal, ok := c.inbox.Post(ctx, delivery.SessionID, message)
+	item, status, refusal, ok := c.inbox.Post(ctx, target, message)
 	if !ok {
 		if bare {
 			// The next attempt looks for the line before it posts again.
@@ -147,13 +177,14 @@ func (c *inboxCarrier) deliver(
 // does not count, the line is posted again.
 func (c *inboxCarrier) earlier(
 	ctx context.Context,
+	target string,
 	delivery *PaneDelivery,
 	line string,
 ) (SessionInboxItem, bool) {
 	if delivery.InboxItemID == "" && delivery.PendingLine != line {
 		return SessionInboxItem{}, false
 	}
-	items, ok := c.inbox.Items(ctx, delivery.SessionID)
+	items, ok := c.inbox.Items(ctx, target)
 	if !ok {
 		return SessionInboxItem{}, false
 	}

@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/golang/glog"
 )
 
 // SessionInboxItemState is where an item in claude-wrapper's session inbox stands.
@@ -60,6 +62,16 @@ type SessionInbox interface {
 	) (item SessionInboxItem, status int, refusal string, ok bool)
 	// Items lists what the inbox still knows of the session, oldest first.
 	Items(ctx context.Context, sessionID string) ([]SessionInboxItem, bool)
+	// TakeTypingTurn keeps the inbox from typing into the session for at most limit.
+	// turnID is empty unless status is 200. ok is false when no response arrived; a
+	// turn that was taken then ends with its limit.
+	TakeTypingTurn(
+		ctx context.Context,
+		sessionID string,
+		limit time.Duration,
+	) (turnID string, status int, ok bool)
+	// ReturnTypingTurn reports whether the turn still held until now.
+	ReturnTypingTurn(ctx context.Context, sessionID string, turnID string) bool
 }
 
 // NewSessionInbox creates the client. Like NewClaudeWrapperClient it accepts a
@@ -117,6 +129,53 @@ func (c *claudeWrapperClient) Items(
 		return nil, false
 	}
 	return reply.Items, true
+}
+
+// TakeTypingTurn implements SessionInbox.
+func (c *claudeWrapperClient) TakeTypingTurn(
+	ctx context.Context,
+	sessionID string,
+	limit time.Duration,
+) (string, int, bool) {
+	payload, err := json.Marshal(map[string]int{"seconds": int(limit / time.Second)})
+	if err != nil {
+		return "", 0, false
+	}
+	status, body, ok := c.request(ctx, typingTurnPath(sessionID), payload)
+	if !ok || status != http.StatusOK {
+		return "", status, ok
+	}
+	var reply struct {
+		TurnID string `json:"turn_id"`
+	}
+	if json.Unmarshal(body, &reply) != nil || reply.TurnID == "" {
+		return "", status, false
+	}
+	return reply.TurnID, status, true
+}
+
+// ReturnTypingTurn implements SessionInbox.
+func (c *claudeWrapperClient) ReturnTypingTurn(ctx context.Context, sessionID string, turnID string) bool {
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodDelete, c.baseURL+typingTurnPath(sessionID)+"/"+turnID, nil,
+	)
+	if err != nil {
+		return false
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		glog.V(2).Infof("wrapper return typing turn failed: %v", err)
+		return false
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		Returned bool `json:"returned"`
+	}
+	return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&reply) == nil && reply.Returned
+}
+
+func typingTurnPath(sessionID string) string {
+	return "/api/1.0/sessions/" + sessionID + "/typing-turn"
 }
 
 func sessionInboxPath(sessionID string) string {

@@ -309,6 +309,9 @@ func (c *paneCarrier) typingKey(sessionID string) string {
 	return key
 }
 
+// NewestSession returns the id the session's conversation goes on under.
+func (c *paneCarrier) NewestSession(sessionID string) string { return c.typingKey(sessionID) }
+
 // continuationLockKey resolves the session id the typing turn and the parked
 // redirect share: the newest id of the session's continuation chain on a clear
 // chain, the session's own id otherwise. clear is false when the chain could
@@ -1358,12 +1361,6 @@ func (c *paneCarrier) parkedSessionFor(
 		return "", ParkedSessionNotFound
 	}
 	return entry.SessionID, ParkedSessionFound
-}
-
-// ParkedSession reports whether an interactive session is parked on sessionID.
-func (c *paneCarrier) ParkedSession(ctx context.Context, sessionID string) ParkedSessionState {
-	_, state := c.parkedSessionFor(ctx, sessionID)
-	return state
 }
 
 // parkedDeliveryPane resolves a continued session's delivery target when its

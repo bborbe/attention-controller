@@ -31,11 +31,36 @@ type inboxWrapper struct {
 	status int
 	// cutOff records the message and then drops the connection.
 	cutOff bool
+	// turn is the typing turn that is held, "" when none is.
+	turn string
+}
+
+func (w *inboxWrapper) serveTurn(resp http.ResponseWriter, req *http.Request, turnID string) {
+	var body struct {
+		Seconds int `json:"seconds"`
+	}
+	_ = json.NewDecoder(req.Body).Decode(&body)
+	switch {
+	case w.status != 0:
+		resp.WriteHeader(w.status)
+	case req.Method == http.MethodDelete:
+		_ = json.NewEncoder(resp).Encode(map[string]any{"returned": w.turn == turnID})
+		w.turn = ""
+	case w.turn != "":
+		resp.WriteHeader(http.StatusConflict)
+	default:
+		w.turn = fmt.Sprintf("turn-%d", body.Seconds)
+		_ = json.NewEncoder(resp).Encode(map[string]any{"turn_id": w.turn})
+	}
 }
 
 func (w *inboxWrapper) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
+	if turn, ok := strings.CutPrefix(req.URL.Path, "/api/1.0/sessions/"+inboxCarrierSession+"/typing-turn"); ok {
+		w.serveTurn(resp, req, strings.TrimPrefix(turn, "/"))
+		return
+	}
 	if req.URL.Path != "/api/1.0/sessions/"+inboxCarrierSession+"/inbox" {
 		resp.WriteHeader(http.StatusTeapot)
 		return
@@ -89,25 +114,30 @@ func (w *inboxWrapper) texts() []string {
 type inboxPanes struct {
 	TabCarrier
 	verdict DeliveryVerdict
-	parked  ParkedSessionState
-	guard   *DeliveryAnswerGuard
+	newest  string
+	// typing counts the turns that are held.
+	typing *int
 }
 
-func (p inboxPanes) ParkedSession(context.Context, string) ParkedSessionState { return p.parked }
-
-func (p inboxPanes) SetAnswerGuard(guard DeliveryAnswerGuard) {
-	if p.guard != nil {
-		*p.guard = guard
-	}
-}
-
-func (p inboxPanes) TypeIntoPane(context.Context, *PaneDelivery, string, bool) (DeliveryVerdict, string) {
+func (inboxPanes) TypeIntoPane(context.Context, *PaneDelivery, string, bool) (DeliveryVerdict, string) {
 	defer GinkgoRecover()
-	if p.parked == ParkedSessionFound {
-		return DeliveryOK, "typed into the parked session"
-	}
 	Fail("the inbox carrier must never type")
 	return "", ""
+}
+
+func (p inboxPanes) NewestSession(sessionID string) string {
+	if p.newest != "" {
+		return p.newest
+	}
+	return sessionID
+}
+
+func (p inboxPanes) AcquireTyping(string) (func(), bool) {
+	if *p.typing > 0 {
+		return nil, false
+	}
+	*p.typing++
+	return func() { *p.typing-- }, true
 }
 
 func (p inboxPanes) Locate(context.Context, *PaneDelivery) (DeliveryVerdict, int, string) {
@@ -118,6 +148,12 @@ type inboxSessions string
 
 func (s inboxSessions) SessionEntry(context.Context, string) (SessionEntry, bool) {
 	return SessionEntry{Entrypoint: string(s)}, s != ""
+}
+
+type onlySession string
+
+func (s onlySession) SessionEntry(_ context.Context, sessionID string) (SessionEntry, bool) {
+	return SessionEntry{Entrypoint: "cli"}, sessionID == string(s)
 }
 
 type inboxGuard bool
@@ -152,21 +188,63 @@ var _ = Describe("inbox carrier", func() {
 		carrier = build("cli", DeliveryOK)
 	})
 
-	It("leaves a session with a parked one in front of it to the pane carrier", func() {
-		var guard DeliveryAnswerGuard
-		for _, bare := range []bool{false, true} {
-			carrier.TabCarrier = inboxPanes{parked: ParkedSessionFound, guard: &guard}
-			verdict, reason := carrier.TypeIntoPane(ctx, answer(), "yes", bare)
-			Expect(verdict).To(Equal(DeliveryOK))
-			Expect(reason).To(Equal("typed into the parked session"))
-			carrier.TabCarrier = inboxPanes{parked: ParkedSessionLookupFailed, guard: &guard}
-			verdict, reason = carrier.TypeIntoPane(ctx, answer(), "yes", bare)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("lookup failed"))
-		}
-		Expect(wrapper.bodies).To(BeEmpty())
-		carrier.SetAnswerGuard(inboxGuard(true))
-		Expect(guard).To(Equal(inboxGuard(true)))
+	It("addresses a continued session by its newest id while that is a live tab", func() {
+		old := answer()
+		old.SessionID = "aaaaaaaa-2222-4333-8444-555555555555"
+		carrier.TabCarrier = inboxPanes{newest: inboxCarrierSession}
+		// The stub answers for one session only, any other path is a teapot.
+		verdict, _ := carrier.TypeIntoPane(ctx, old, "yes", false)
+		Expect(verdict).To(Equal(DeliveryBusy))
+		Expect(wrapper.texts()).To(HaveLen(1))
+		Expect(old.SessionID).To(Equal("aaaaaaaa-2222-4333-8444-555555555555"))
+
+		carrier.TabCarrier = inboxPanes{newest: "gone"}
+		carrier.sessions = onlySession(inboxCarrierSession)
+		verdict, _ = carrier.TypeIntoPane(ctx, answer(), "yes", false)
+		Expect(verdict).To(Equal(DeliveryBusy))
+		Expect(wrapper.texts()).To(HaveLen(1))
+	})
+
+	Context("typing turn for menu keys", func() {
+		var typing int
+
+		BeforeEach(func() {
+			typing = 0
+			carrier.TabCarrier = inboxPanes{typing: &typing}
+		})
+
+		It("holds both locks until it is released", func() {
+			release, ok := carrier.AcquireTyping(inboxCarrierSession)
+			Expect(ok).To(BeTrue())
+			Expect(wrapper.turn).To(Equal("turn-60"))
+			_, ok = carrier.AcquireTyping(inboxCarrierSession)
+			Expect(ok).To(BeFalse())
+			release()
+			Expect(wrapper.turn).To(BeEmpty())
+			Expect(typing).To(BeZero())
+		})
+
+		It("is busy while the inbox types, and leaves no lock behind", func() {
+			wrapper.turn = "the inbox"
+			_, ok := carrier.AcquireTyping(inboxCarrierSession)
+			Expect(ok).To(BeFalse())
+			Expect(typing).To(BeZero())
+		})
+
+		It("is busy when claude-wrapper does not answer", func() {
+			carrier.inbox = NewSessionInbox("http://127.0.0.1:1")
+			_, ok := carrier.AcquireTyping(inboxCarrierSession)
+			Expect(ok).To(BeFalse())
+			Expect(typing).To(BeZero())
+		})
+
+		It("needs only the own lock for a session the inbox does not know", func() {
+			wrapper.status = http.StatusNotFound
+			release, ok := carrier.AcquireTyping(inboxCarrierSession)
+			Expect(ok).To(BeTrue())
+			release()
+			Expect(typing).To(BeZero())
+		})
 	})
 
 	It("posts an answer once and is ok only when the session has it", func() {
