@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.14
 
 - fix: **a line that belongs to no single card is typed again.** A gate transition line and a wake line for several cards carry no card id. Since v0.180.6 the carrier types nothing without a stored submit intent, which is stored under the card id; the store refuses an empty key (`key required`), so no such line was ever typed: first dropped without a trace, and since v0.187.10 kept and tried again on every pass (1,319 refusals in one evening). Such a line now stores its per-pane typed-line record before the first keystroke instead, in the same strict way: no record, nothing typed. A fresh delivery of the same line takes its marker from that record, so it is proven or submitted instead of typed twice, also after a restart. A line with a card is unchanged. A kept gate transition waits longer after each try, up to five minutes, and is dropped with one warning after ten tries the store could not record. Task: 176fb960-5dfd-4af1-a9cb-61e3bfd1e35f
 
