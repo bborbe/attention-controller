@@ -1,6 +1,6 @@
 # Automatic compaction
 
-When a session's context crosses the threshold, the controller compacts it itself. No operator card is raised on a crossing: the compact trio (`/vault-cli:prepare-compact`, `/compact`, `/vault-cli:post-compact`) is typed into the session by the compact job, three separate messages in that order.
+When a session's context crosses the threshold, the controller compacts it itself. No operator card is raised on a crossing: the compact trio (`/vault-cli:prepare-compact`, `/compact`, `/vault-cli:post-compact`) is sent to the session by the compact job, three separate messages in that order. Each goes through the session inbox of claude-wrapper, and the next one follows once the session has run it.
 
 ## The threshold
 
