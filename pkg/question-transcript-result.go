@@ -100,30 +100,55 @@ func (c *questionTranscriptChecker) QuestionEnded(
 	}
 	// A session positively gone (SessionEnd, or a hard kill that wrote none)
 	// closes its question cards. IsLive fails open on an unreadable registry, so
-	// false is only ever a positive gone answer.
-	if c.liveness != nil && !c.sessionLive(ctx, sessionID) {
+	// false is only ever a positive gone answer — and an unclear continuation
+	// chain is NOT a positive gone answer: the question stays open.
+	if sessionGone(ctx, c.liveness, c.transcripts, sessionID) {
 		return QuestionSessionEndedCloseReason, true
 	}
 	return "", false
 }
 
-// sessionLive reports whether the session, or the newest session that
-// continued it on a clear chain, is live. A session that continued under a new
-// id is live while the new id is; an unclear chain is not followed.
-func (c *questionTranscriptChecker) sessionLive(ctx context.Context, sessionID string) bool {
-	if c.liveness.IsLive(ctx, sessionID) {
+// sessionGone reports whether the session is PROVABLY gone, following its
+// continuation chain: a live session is not gone; a dead session with no
+// continuation is gone; a live newest session on a clear chain is not gone; an
+// unclear chain — a loop, an unreadable or missing continued transcript,
+// several successors — is not provable and reads as NOT gone, so nothing is
+// closed or refused on a guess. A nil liveness checker or an empty session id
+// is not gone. The card's normal expiry (classifyForRead/isExpired in
+// attention-store-impl.go) is the upper limit for a card kept open.
+//
+// ⚠️ One rule for every caller: the question-ended check and the held-card
+// ended wait (askingSessionGone) both decide "gone" here.
+func sessionGone(
+	ctx context.Context,
+	liveness SessionLivenessChecker,
+	transcripts TranscriptReader,
+	sessionID string,
+) bool {
+	if liveness == nil || sessionID == "" {
+		return false
+	}
+	if liveness.IsLive(ctx, sessionID) {
+		return false
+	}
+	reader, ok := transcripts.(continuationChainReader)
+	if !ok {
+		// No chain read: the single-session answer stands — the session is gone.
 		return true
 	}
-	reader, ok := c.transcripts.(continuationChainReader)
-	if !ok {
+	chain := reader.ContinuationChain(sessionID)
+	if !chain.Clear {
 		return false
 	}
-	chain := reader.ContinuationChain(sessionID)
-	if !chain.Clear || len(chain.Segments) == 0 {
-		return false
+	if len(chain.Segments) == 0 {
+		return true
 	}
 	newest := chain.Segments[len(chain.Segments)-1]
-	return newest.SessionID != sessionID && c.liveness.IsLive(ctx, newest.SessionID)
+	if newest.SessionID == sessionID {
+		// No continuation: the session really ended.
+		return true
+	}
+	return !liveness.IsLive(ctx, newest.SessionID)
 }
 
 // transcriptResult reads the session's transcript and returns the reason when
