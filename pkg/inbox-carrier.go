@@ -27,12 +27,15 @@ const (
 )
 
 // TabCarrier is what the inbox carrier still needs from the pane carrier: finding a
-// session's pane, and the optional interfaces its callers look for.
+// session's pane, and every optional interface its callers look for. One that is
+// missing here is silently off for them.
 type TabCarrier interface {
 	PaneCarrierAndLocator
 	DeliveryTargetDescriber
 	PaneComposerObserver
 	JoinedComposerReader
+	sessionPaneResolver
+	dtachFallbackLocator
 	SetAnswerGuard(guard DeliveryAnswerGuard)
 	// ParkedSession reports whether an interactive session is parked on this one,
 	// which was continued under a new id.
