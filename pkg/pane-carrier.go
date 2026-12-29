@@ -39,6 +39,10 @@ const (
 	DeliveryNoPane DeliveryVerdict = "no-pane"
 	// DeliveryResolved means the gate was already gone — nothing to deliver.
 	DeliveryResolved DeliveryVerdict = "resolved"
+	// DeliveryBusy means another delivery is typing into the session right now.
+	// Nothing was typed and nothing about this delivery changed, so a caller
+	// keeps the message, spends no allowance, and tries again.
+	DeliveryBusy DeliveryVerdict = "busy"
 )
 
 // deliverPrefix opens a carried board answer. A session's own rule accepts a
@@ -206,6 +210,10 @@ type PaneComposerObserver interface {
 type PaneLocator interface {
 	// Locate returns the verdict, the resolved pane id, and a reason.
 	Locate(ctx context.Context, delivery *PaneDelivery) (DeliveryVerdict, int, string)
+	// AcquireTyping takes the session's typing turn, shared with TypeIntoPane.
+	// It reports false while another delivery holds it. A caller that writes keys
+	// itself holds the turn until its last key is sent.
+	AcquireTyping(sessionID string) (release func(), ok bool)
 }
 
 // ObserveDeliveryComposer resolves the delivery's target and reads its composer
@@ -250,6 +258,11 @@ func (c *paneCarrier) SessionPane(
 	sessionID string,
 ) SessionPaneResult {
 	return c.writer.SessionPane(ctx, sessionID)
+}
+
+// AcquireTyping implements PaneLocator over the carrier's own typing turns.
+func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
+	return c.typing.tryAcquire(sessionID)
 }
 
 // PaneCarrierAndLocator is what NewPaneCarrier returns: the prose carrier plus
@@ -309,6 +322,8 @@ type paneCarrier struct {
 	// its own. Nil is tolerated (tests only): the carrier then behaves exactly
 	// as before this field existed.
 	typedLines PaneTypedLineStore
+	// typing admits one delivery at a time per session.
+	typing sessionTypingLocks
 	// typedRestored reports that the durable records have been loaded once.
 	typedRestored bool
 	// ttyLookupMu guards the retry lookup state below.
@@ -373,6 +388,18 @@ func (c *paneCarrier) TypeIntoPane(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
+	// ⚠️ Taken before anything reads or changes the delivery: a busy session
+	// leaves the caller's entry exactly as it was.
+	release, ok := c.typing.tryAcquire(delivery.SessionID)
+	if !ok {
+		glog.V(2).Infof(
+			"carrier=type-into-pane item=%s session=%s verdict=%s",
+			delivery.StoreItemID, shortID(delivery.SessionID), DeliveryBusy,
+		)
+		return DeliveryBusy, "another delivery is typing into session " +
+			shortID(delivery.SessionID) + " — no keystroke sent"
+	}
+	defer release()
 	// Load the durable per-pane records once, so a restart recognises a draft an
 	// earlier process typed into this pane. A failure is logged and retried on
 	// the next turn; it never blocks the delivery.

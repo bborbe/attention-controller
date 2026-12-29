@@ -357,6 +357,12 @@ type managerWakeJob struct {
 	// window cap: keyed by producer session, each holding the items that entered
 	// and the time the first of them did. It is the buffer flushPending closes.
 	pending map[string]map[string]*managerWakeBatch
+	// deferredGates is, per manager session, the gate transitions that could not
+	// be typed yet. The tracker has already committed them and reports each one
+	// once, so this list is the only thing that types them later. It outlives a
+	// park and a manager that is briefly not live; it holds at most the last
+	// transitions of each gated session.
+	deferredGates map[string][]deferredGate
 }
 
 // managerWakeBatch is one producer session's pending delivery.
@@ -1292,55 +1298,6 @@ func (p *wakePass) trackedFor(manager string) []string {
 	return sessions
 }
 
-// typeGateRecords types one line per transition and records one emission per
-// typed line.
-//
-// ⚠️ A lost-sight HELD record (its detail is managerUntrackedDetail) is
-// bookkeeping and is never announced. ⚠️ The emission's ManagerSession is the
-// gate's OWN session id — the worker's — never the manager's: that is the field
-// the operator probe joins on.
-func (p *wakePass) typeGateRecords(
-	manager string,
-	states ManagerGateStates,
-	records []ManagerGateRecord,
-) {
-	bySession := make(map[string]ManagerGateState, len(states))
-	for _, state := range states {
-		bySession[state.SessionID] = state
-	}
-	openItemBySession := managerOpenItemBySession(p.items)
-	for _, record := range records {
-		if record.Kind == ManagerGateRecordHeld && record.Detail == managerUntrackedDetail {
-			continue
-		}
-		item := openItemBySession[record.Session]
-		line, ok := managerGateRecordLine(manager, record, item)
-		if !ok {
-			continue
-		}
-		state := bySession[record.Session]
-		verdict, reason := p.job.carrier.TypeIntoPane(
-			p.ctx,
-			&PaneDelivery{SessionID: manager},
-			line,
-			true,
-		)
-		if verdict == DeliveryNoPane || verdict == DeliveryRefuse {
-			p.job.parks[manager] = string(verdict) + ": " + reason
-			glog.V(2).Infof(
-				"job=manager-wake action=transcript_park manager=%s reason=%q",
-				manager,
-				reason,
-			)
-			return
-		}
-		if verdict != DeliveryOK {
-			continue
-		}
-		p.recordGateEmission(state, item)
-	}
-}
-
 // recordGateEmission appends one emission naming the item the gate line named,
 // when it named one.
 func (p *wakePass) recordGateEmission(state ManagerGateState, item managerOpenItem) {
@@ -1696,6 +1653,9 @@ func (p *wakePass) typeBatch(
 		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(2).Infof("job=manager-wake action=refuse manager=%s reason=%q", manager, reason)
 		return nil, true, "refuse: " + reason
+	case DeliveryBusy:
+		p.releaseBusyWake(manager, granted, delivery.PendingLine)
+		return nil, false, ""
 	case DeliveryResolved:
 		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(2).Infof(

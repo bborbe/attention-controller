@@ -15,14 +15,22 @@ import (
 // typingTestCarrier records every line the wake pass types into a pane.
 type typingTestCarrier struct {
 	lines []string
+	// verdict, when set, is returned instead of typing the line.
+	verdict DeliveryVerdict
+	// deliveries are the delivery objects handed in, in call order.
+	deliveries []*PaneDelivery
 }
 
 func (c *typingTestCarrier) TypeIntoPane(
 	_ context.Context,
-	_ *PaneDelivery,
+	delivery *PaneDelivery,
 	text string,
 	_ bool,
 ) (DeliveryVerdict, string) {
+	c.deliveries = append(c.deliveries, delivery)
+	if c.verdict != "" {
+		return c.verdict, "scripted"
+	}
 	c.lines = append(c.lines, text)
 	return DeliveryOK, ""
 }
@@ -95,6 +103,112 @@ var _ = Describe("typeGateRecords", func() {
 		Expect(sink.emissions).To(HaveLen(1))
 		Expect(sink.emissions[0].ItemID).To(Equal(itemID))
 		Expect(sink.emissions[0].ManagerSession).To(Equal("A"))
+	})
+
+	Describe("a manager session another delivery is typing into", func() {
+		const itemID = ItemID("0123456789abcdef0123456789abcdef")
+		var (
+			carrier *typingTestCarrier
+			sink    *typingTestSink
+			pass    *wakePass
+			states  ManagerGateStates
+			record  ManagerGateRecord
+		)
+
+		BeforeEach(func() {
+			carrier = &typingTestCarrier{verdict: DeliveryBusy}
+			sink = &typingTestSink{}
+			states = ManagerGateStates{{
+				SessionID: "A", Label: "A", Decision: ManagerGateGated,
+				Reason: "store:open-item", Detail: "5 minutes",
+			}}
+			record = ManagerGateRecord{
+				Kind: ManagerGateRecordNewGate, Session: "A", Label: "A", Detail: "5 minutes",
+			}
+			pass = &wakePass{
+				ctx: context.Background(),
+				job: &managerWakeJob{carrier: carrier, sink: sink, parks: map[string]string{}},
+				items: Items{{
+					ItemID: itemID, ProducerID: "A", LivenessRef: "session:A",
+				}},
+				now: libtime.NewCurrentDateTime().Now(),
+			}
+		})
+
+		It("types the transition once on a later pass that reports none", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(BeEmpty())
+			Expect(sink.emissions).To(BeEmpty())
+
+			carrier.verdict = ""
+			pass.typeGateRecords("mgr", states, nil)
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(HaveLen(1))
+			Expect(sink.emissions).To(HaveLen(1))
+		})
+
+		It("drops the deferred transition when the session reports a newer one", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			carrier.verdict = ""
+			newer := record
+			newer.Detail = "9 minutes"
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{newer})
+			Expect(carrier.lines).To(HaveLen(1))
+			Expect(carrier.lines[0]).To(HaveSuffix("9 minutes"))
+		})
+
+		DescribeTable("keeps a deferred transition through a later pass that types nothing",
+			func(later DeliveryVerdict) {
+				pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+				carrier.verdict = later
+				pass.typeGateRecords("mgr", states, nil)
+				// A manager that is not live has its park cleared.
+				pass.clearParksNotLive()
+				Expect(carrier.lines).To(BeEmpty())
+
+				carrier.verdict = ""
+				pass.typeGateRecords("mgr", states, nil)
+				pass.typeGateRecords("mgr", states, nil)
+				Expect(carrier.lines).To(HaveLen(1))
+				Expect(sink.emissions).To(HaveLen(1))
+			},
+			Entry("retry", DeliveryRetry),
+			Entry("no pane, which parks the manager", DeliveryNoPane),
+			Entry("refuse, which parks the manager", DeliveryRefuse),
+		)
+
+		It("keeps the transitions behind the one that parked the manager", func() {
+			second := record
+			second.Kind, second.Session, second.Label = ManagerGateRecordCleared, "B", "B"
+			carrier.verdict = DeliveryRefuse
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record, second})
+			Expect(carrier.deliveries).To(HaveLen(1))
+
+			carrier.verdict = ""
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(HaveLen(2))
+			Expect(sink.emissions).To(HaveLen(2))
+			Expect(sink.emissions[1].ManagerSession).To(Equal("B"))
+		})
+
+		It("hands the carrier the same delivery again, so it knows what it typed", func() {
+			carrier.verdict = DeliveryRetry
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			carrier.deliveries[0].PendingLine = "typed before"
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.deliveries).To(HaveLen(2))
+			Expect(carrier.deliveries[1]).To(BeIdenticalTo(carrier.deliveries[0]))
+		})
+
+		It("drops a deferred gate whose card was closed meanwhile", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			carrier.verdict = ""
+			pass.items = nil
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(BeEmpty())
+			Expect(pass.job.deferredGates).To(BeEmpty())
+		})
 	})
 })
 
