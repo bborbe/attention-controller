@@ -578,6 +578,7 @@ func (c *paneCarrier) typeIntoPane(
 		return verdict, why
 	}
 	line := c.renderLine(delivery, text, bare)
+	c.restoreTypedMarker(delivery, pane, line)
 	// ⚠️ The composer already holds this delivery's line: SUBMIT it, never retype.
 	//
 	// Two provenances are accepted:
@@ -904,15 +905,14 @@ func (c *paneCarrier) send(
 	// whether Enter was sent if the process dies, so the keystroke is not sent.
 	// Nothing was typed, so the in-process marker is cleared and the next attempt
 	// may type the line cleanly.
-	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+	if err := c.recordBeforeTyping(ctx, pane, typedLine{
+		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
+	}); err != nil {
 		delivery.clearPending()
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 			" submit intent could not be recorded — no keystroke sent"
 	}
-	c.rememberTyped(ctx, pane, typedLine{
-		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
-		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
-	})
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
 		// WezTerm, and a later retype would then deliver a second copy.
@@ -943,7 +943,8 @@ func (c *paneCarrier) send(
 // transcript is checked from the recorded offset, and when it does not hold the
 // line the carrier reports "delivery uncertain" instead of typing a second copy.
 func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
-	if c.intents == nil || delivery.PendingLine != "" || delivery.IgnoreSubmitIntent {
+	if c.intents == nil || delivery.StoreItemID == "" || delivery.PendingLine != "" ||
+		delivery.IgnoreSubmitIntent {
 		return
 	}
 	intent, err := c.intents.SubmitIntent(ctx, ItemID(delivery.StoreItemID))
@@ -1004,12 +1005,16 @@ func (c *paneCarrier) recordSubmitIntent(
 // ⚠️ Fail closed: when the store cannot record the Enter, the caller sends no
 // Enter — a keystroke without a durable record loses the evidence of whether an
 // Enter was sent if the process dies. A nil store is tolerated for tests only.
+//
+// A line without a card has no intent to mark. Its typed-line record was stored
+// before the typing (recordBeforeTyping), and the transcript or the composer
+// decides whether it landed.
 func (c *paneCarrier) recordSubmitIntentEnter(
 	ctx context.Context,
 	delivery *PaneDelivery,
 	line string,
 ) error {
-	if c.intents == nil {
+	if c.intents == nil || delivery.StoreItemID == "" {
 		return nil
 	}
 	if err := c.intents.RecordSubmitIntentEnter(
@@ -1025,7 +1030,7 @@ func (c *paneCarrier) recordSubmitIntentEnter(
 
 // clearSubmitIntent drops the durable intent once the delivery is confirmed.
 func (c *paneCarrier) clearSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
-	if c.intents == nil {
+	if c.intents == nil || delivery.StoreItemID == "" {
 		return
 	}
 	if err := c.intents.ClearSubmitIntent(ctx, ItemID(delivery.StoreItemID)); err != nil {
