@@ -4,7 +4,7 @@
 
 package pkg
 
-// SC1: a session continued under a new id keeps the conversation in the new
+// A session continued under a new id keeps the conversation in the new
 // session's transcript while the old transcript ends with a `continued-in`
 // record. The question-ended check and the transcript answer check must read
 // the continuation chain, not only the old transcript.
@@ -134,7 +134,7 @@ var _ = Describe("a question in a continued session", func() {
 			"the answer line sits in the transcript of the session that continued the asker")
 	})
 
-	It("does not count a question result recorded only in the old transcript as ended", func() {
+	It("still closes a session that really ended without a continuation", func() {
 		// A real end without a continuation stays ended: the chain has no
 		// continued-in record.
 		writeTranscript(oldID,

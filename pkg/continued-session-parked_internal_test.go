@@ -4,11 +4,11 @@
 
 package pkg
 
-// SC2: a continued session (new id) whose own tty has no pane is delivered
-// through the interactive session parked on it (registry record parkedJobId ==
-// new id), when that session's transcript ends with a continued-in to the new
-// id. SC3 controls: no parked record, a transcript with later events, and a
-// parked record that no longer names the job all refuse instead of
+// A continued session (new id) whose own tty has no pane is delivered through
+// the interactive session parked on it (registry record parkedJobId == the new
+// id), when that session's transcript ends with a continued-in to the new id.
+// The refusal controls: no parked record, a transcript with later events, and
+// a parked record that no longer names the job all refuse instead of
 // redirecting.
 
 import (
@@ -33,7 +33,7 @@ func (w *parkedPaneWriter) ParkedSessionFor(
 	jobID string,
 ) (SessionEntry, ParkedSessionState) {
 	entry, ok := w.parked[jobID]
-	if !ok {
+	if !ok || entry.SessionID == "" {
 		return SessionEntry{}, ParkedSessionNotFound
 	}
 	return entry, ParkedSessionFound

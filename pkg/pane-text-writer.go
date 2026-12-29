@@ -1157,7 +1157,12 @@ func (c *sessionRegistryCache) listParked(
 		default:
 		}
 		cached, entryErr := c.fileRecord(ctx, sessionsDir, entry)
-		if entryErr != nil || !cached.valid {
+		if entryErr != nil {
+			// ⚠️ An entry that cannot be read or parsed may be the parked
+			// record: a failed read is a lookup failure, never "not parked".
+			return nil, false
+		}
+		if !cached.valid {
 			continue
 		}
 		if cached.record.ParkedJobID == jobID {

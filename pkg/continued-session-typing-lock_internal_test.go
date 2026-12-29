@@ -4,7 +4,7 @@
 
 package pkg
 
-// SC2: the per-session typing turn of #845 is keyed on the newest session id
+// The per-session typing turn of #845 is keyed on the newest session id
 // of the asker's continuation chain, so the old id and the new id of a
 // continued session cannot type into the same pane at once.
 
