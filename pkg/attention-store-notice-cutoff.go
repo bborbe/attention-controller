@@ -86,7 +86,7 @@ func (a *attentionStore) goneHeldCards(ctx context.Context, open []storedItem) [
 	var result []goneCard
 	for _, stored := range open {
 		if !heldCard(stored.item) ||
-			!askingSessionGone(ctx, a.sessionLivenessChecker, stored.item) {
+			!askingSessionGone(ctx, a.sessionLivenessChecker, a.transcriptLineReader, stored.item) {
 			continue
 		}
 		card := goneCard{item: stored.item}

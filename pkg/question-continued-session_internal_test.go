@@ -67,11 +67,17 @@ var _ = Describe("a question in a continued session", func() {
 	}
 
 	It("is not closed as ended while the continued session is live", func() {
-		writeTranscript(oldID,
+		writeTranscript(
+			oldID,
 			`{"type":"user","timestamp":"2026-01-02T09:59:00Z","message":{"role":"user","content":"hello"}}`+"\n"+
-				continuedIn("2026-01-02T10:00:00Z"))
-		writeTranscript(newID,
-			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"still open"}}`+"\n")
+				continuedIn(
+					"2026-01-02T10:00:00Z",
+				),
+		)
+		writeTranscript(
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"still open"}}`+"\n",
+		)
 
 		checker := NewQuestionTranscriptChecker(
 			NewTranscriptReader(root),
@@ -91,8 +97,10 @@ var _ = Describe("a question in a continued session", func() {
 
 	It("counts an answer line present in the continued transcript", func() {
 		writeTranscript(oldID, continuedIn("2026-01-02T10:00:00Z"))
-		writeTranscript(newID,
-			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"still open"}}`+"\n")
+		writeTranscript(
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"still open"}}`+"\n",
+		)
 
 		db, err := libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
@@ -123,8 +131,10 @@ var _ = Describe("a question in a continued session", func() {
 		Expect(err).To(BeNil())
 		line, ok := renderedBoardAnswerLine(*answered)
 		Expect(ok).To(BeTrue())
-		writeTranscript(newID,
-			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"`+line+`"}}`+"\n")
+		writeTranscript(
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"`+line+`"}}`+"\n",
+		)
 
 		concrete, ok := store.(*attentionStore)
 		Expect(ok).To(BeTrue())
@@ -137,8 +147,10 @@ var _ = Describe("a question in a continued session", func() {
 	It("still closes a session that really ended without a continuation", func() {
 		// A real end without a continuation stays ended: the chain has no
 		// continued-in record.
-		writeTranscript(oldID,
-			`{"type":"user","timestamp":"2026-01-02T09:59:00Z","message":{"role":"user","content":"hello"}}`+"\n")
+		writeTranscript(
+			oldID,
+			`{"type":"user","timestamp":"2026-01-02T09:59:00Z","message":{"role":"user","content":"hello"}}`+"\n",
+		)
 
 		checker := NewQuestionTranscriptChecker(
 			NewTranscriptReader(root),
@@ -151,7 +163,84 @@ var _ = Describe("a question in a continued session", func() {
 
 		reason, ended := checker.QuestionEnded(ctx, item)
 
-		Expect(ended).To(BeTrue(), "a session that really ended without a continuation is still ended")
+		Expect(
+			ended,
+		).To(BeTrue(), "a session that really ended without a continuation is still ended")
 		Expect(reason).To(Equal(QuestionSessionEndedCloseReason))
+	})
+
+	It("keeps the question open when the continuation chain loops", func() {
+		writeTranscript(oldID, continuedIn("2026-01-02T10:00:00Z"))
+		writeTranscript(newID,
+			`{"type":"continued-in","timestamp":"2026-01-02T10:01:00Z","sessionId":"`+newID+
+				`","continuedInSessionId":"`+oldID+`"}`+"\n")
+
+		checker := NewQuestionTranscriptChecker(
+			NewTranscriptReader(root),
+			continuedSessionLiveness{live: map[string]bool{}},
+		)
+		item := Item{
+			AskTool:     AskUserQuestionTool,
+			LivenessRef: LivenessRef("session:" + oldID),
+		}
+
+		reason, ended := checker.QuestionEnded(ctx, item)
+
+		Expect(
+			ended,
+		).To(BeFalse(), "a loop makes the chain unclear — not provable, the question stays open")
+		Expect(reason).To(Equal(CloseReason("")))
+	})
+
+	It("keeps the question open when the continued transcript is missing", func() {
+		writeTranscript(oldID, continuedIn("2026-01-02T10:00:00Z"))
+
+		checker := NewQuestionTranscriptChecker(
+			NewTranscriptReader(root),
+			continuedSessionLiveness{live: map[string]bool{}},
+		)
+		item := Item{
+			AskTool:     AskUserQuestionTool,
+			LivenessRef: LivenessRef("session:" + oldID),
+		}
+
+		reason, ended := checker.QuestionEnded(ctx, item)
+
+		Expect(
+			ended,
+		).To(BeFalse(), "a missing continued transcript makes the chain unclear — the question stays open")
+		Expect(reason).To(Equal(CloseReason("")))
+	})
+
+	It("keeps the question open when several successors are named", func() {
+		otherID := "cccccccc-1111-4222-8333-444444444444"
+		writeTranscript(oldID,
+			continuedIn("2026-01-02T10:00:00Z")+
+				`{"type":"continued-in","timestamp":"2026-01-02T10:01:00Z","sessionId":"`+oldID+
+				`","continuedInSessionId":"`+otherID+`"}`+"\n")
+		writeTranscript(
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:02:00Z","message":{"role":"user","content":"one"}}`+"\n",
+		)
+		writeTranscript(
+			otherID,
+			`{"type":"user","timestamp":"2026-01-02T10:02:00Z","message":{"role":"user","content":"other"}}`+"\n",
+		)
+
+		checker := NewQuestionTranscriptChecker(
+			NewTranscriptReader(root),
+			continuedSessionLiveness{live: map[string]bool{}},
+		)
+		item := Item{
+			AskTool:     AskUserQuestionTool,
+			LivenessRef: LivenessRef("session:" + oldID),
+		}
+
+		reason, ended := checker.QuestionEnded(ctx, item)
+
+		Expect(
+			ended,
+		).To(BeFalse(), "several successors make the chain unclear — the question stays open")
+		Expect(reason).To(Equal(CloseReason("")))
 	})
 })

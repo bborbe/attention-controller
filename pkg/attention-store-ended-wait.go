@@ -39,12 +39,17 @@ func permissionPromptCard(item Item) bool {
 		!strings.HasPrefix(item.Payload.String(), questionCardPayloadPrefix)
 }
 
-// askingSessionGone reports whether the item's asking session is POSITIVELY
-// gone. Unknown (no checker, no session id, an unreadable registry, which reads
-// live) is false.
-func askingSessionGone(ctx context.Context, liveness SessionLivenessChecker, item Item) bool {
-	sessionID := itemSessionIDOf(item)
-	return liveness != nil && sessionID != "" && !liveness.IsLive(ctx, sessionID)
+// askingSessionGone reports whether the item's asking session is PROVABLY
+// gone, by the same rule as the question-ended check (sessionGone): a live
+// newest session on a clear continuation chain is not gone, an unclear chain is
+// not provable and not gone, a dead session with no continuation is gone.
+func askingSessionGone(
+	ctx context.Context,
+	liveness SessionLivenessChecker,
+	transcripts TranscriptReader,
+	item Item,
+) bool {
+	return sessionGone(ctx, liveness, transcripts, itemSessionIDOf(item))
 }
 
 // advanceEndedWait moves one held card of a gone session along its wait: close

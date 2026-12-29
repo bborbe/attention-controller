@@ -35,10 +35,14 @@ func (a *application) addQuestionReconcile(
 	if err != nil {
 		return err
 	}
-	questionEnded, err := a.newQuestionEndedChecker(ctx, liveness)
+	transcriptRoot, err := defaultTranscriptRoot(ctx)
 	if err != nil {
 		return err
 	}
+	transcriptReader := pkg.NewTranscriptReaderWithStatCache(
+		transcriptRoot, libtime.NewCurrentDateTime(),
+	)
+	questionEnded := pkg.NewQuestionTranscriptChecker(transcriptReader, liveness)
 	runner.Add(ctx, pkg.NewQuestionReconcileJob(
 		store,
 		records,
@@ -54,6 +58,7 @@ func (a *application) addQuestionReconcile(
 		// A held card's session seen alive again clears `session_ended_at`, so a
 		// second end starts a new wait for the session to come back.
 		pkg.WithQuestionReconcileLiveness(liveness),
+		pkg.WithQuestionReconcileTranscripts(transcriptReader),
 		// A record question the transcript proves over wakes the board so its
 		// record card leaves even when no store item exists to close.
 		pkg.WithQuestionReconcileNotifier(notifier),
