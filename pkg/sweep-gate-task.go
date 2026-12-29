@@ -108,8 +108,8 @@ func SweepGateLogPath(pageName string) string {
 	return "logs/tasks/" + pageName + " Log.md"
 }
 
-// SweepGateLogProgressHash hashes a task log file's entry body — the log
-// content with its `---` frontmatter block stripped.
+// SweepGateLogProgressHash hashes a task log file's entry body — the dated
+// entries, from the first entry line to the end of the content.
 //
 // ⚠️ The entry body is deliberately the same text the page's `# Progress`
 // section held before a move: `vault-cli log move` appends the entries verbatim
@@ -117,29 +117,24 @@ func SweepGateLogPath(pageName string) string {
 // across a bulk move. That is what makes the migration count as neither
 // progress nor a stuck verdict.
 func SweepGateLogProgressHash(content string) string {
-	sum := sha256.Sum256([]byte(sweepGateLogBody(content)))
+	sum := sha256.Sum256([]byte(sweepGateLogEntryBody(content)))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// sweepGateLogBody returns the log file's content with its frontmatter block
-// and the blank line after it removed. A content with no frontmatter is
-// returned unchanged.
-func sweepGateLogBody(content string) string {
+// sweepGateLogEntryLine matches the first line of a dated log entry — a
+// top-level bullet or level-2 heading whose text starts with an ISO date.
+var sweepGateLogEntryLine = regexp.MustCompile(`^(?:- |## )\d{4}-\d{2}-\d{2}`)
+
+// sweepGateLogEntryBody returns the log file's dated entries: from the first
+// entry line to the end of the content. A content with no dated entry is empty.
+func sweepGateLogEntryBody(content string) string {
 	lines := strings.Split(content, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return content
-	}
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) != "---" {
-			continue
+	for i, line := range lines {
+		if sweepGateLogEntryLine.MatchString(line) {
+			return strings.Join(lines[i:], "\n")
 		}
-		rest := lines[i+1:]
-		for len(rest) > 0 && strings.TrimSpace(rest[0]) == "" {
-			rest = rest[1:]
-		}
-		return strings.Join(rest, "\n")
 	}
-	return content
+	return ""
 }
 
 // SweepGateCheckboxCount renders `n/m` ticked-versus-total checkboxes, or `—`

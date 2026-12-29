@@ -140,7 +140,7 @@ var _ = Describe("sweep gate classifier port", func() {
 			Expect(after).ToNot(Equal(before))
 		})
 
-		It("strips the log frontmatter so the entry body is what is hashed", func() {
+		It("hashes only the dated entries, so the log header is not part of the hash", func() {
 			entries := "- 2026-12-11: filed\n- 2026-12-12: more\n"
 			Expect(SweepGateLogProgressHash(sweepGateTestLog(entries))).To(Equal(
 				SweepGateProgressHash("# Progress\n\n" + entries),
