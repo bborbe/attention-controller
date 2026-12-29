@@ -81,6 +81,18 @@ type continuationProofReader interface {
 	PollAnsweredAcrossContinuation(sessionID string, itemID string, since time.Time) bool
 }
 
+// continuationChainReader is the optional chain read for callers that need the
+// transcripts themselves, not only a line answer (the question-ended check).
+// A reader that does not implement it keeps the single-transcript behaviour.
+type continuationChainReader interface {
+	ContinuationChain(sessionID string) transcriptChain
+}
+
+// ContinuationChain implements continuationChainReader.
+func (r *transcriptReader) ContinuationChain(sessionID string) transcriptChain {
+	return r.continuationChain(sessionID)
+}
+
 // holdsLineAcrossContinuation is the delivery proof's transcript read: it uses
 // the continuation-aware reader when the reader implements it and falls back to
 // HoldsLine for a reader that does not (test fakes).
