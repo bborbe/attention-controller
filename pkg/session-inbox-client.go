@@ -60,7 +60,8 @@ type SessionInbox interface {
 		sessionID string,
 		message SessionInboxMessage,
 	) (item SessionInboxItem, status int, refusal string, ok bool)
-	// Items lists what the inbox still knows of the session, oldest first.
+	// Items lists what the inbox still knows of the session, oldest first. A session
+	// it does not know has none. ok is false when that could not be read.
 	Items(ctx context.Context, sessionID string) ([]SessionInboxItem, bool)
 	// TakeTypingTurn keeps the inbox from typing into the session for at most limit.
 	// turnID is empty unless status is 200. ok is false when no response arrived; a
@@ -119,6 +120,9 @@ func (c *claudeWrapperClient) Items(
 	sessionID string,
 ) ([]SessionInboxItem, bool) {
 	status, body, ok := c.request(ctx, sessionInboxPath(sessionID), nil)
+	if ok && status == http.StatusNotFound {
+		return nil, true
+	}
 	if !ok || status != http.StatusOK {
 		return nil, false
 	}

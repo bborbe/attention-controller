@@ -39,8 +39,9 @@ type TabCarrier interface {
 	JoinedComposerReader
 	sessionPaneResolver
 	dtachFallbackLocator
-	// NewestSession returns the id a continued session goes on under, or the given id.
-	NewestSession(sessionID string) string
+	// Continuation returns every id of a continued session, the one its conversation
+	// goes on under, and whether all of that could be read.
+	Continuation(sessionID string) (ids []string, current string, clear bool)
 }
 
 // NewInboxCarrier creates a carrier that never types. Every message goes to the
@@ -78,7 +79,11 @@ func (c *inboxCarrier) AcquireTyping(sessionID string) (func(), bool) {
 		return nil, false
 	}
 	ctx := context.Background()
-	target, _ := c.target(ctx, sessionID)
+	_, target, clear := c.Continuation(sessionID)
+	if !clear {
+		release()
+		return nil, false
+	}
 	turnID, status, ok := c.inbox.TakeTypingTurn(ctx, target, inboxTypingTurn)
 	if ok && status == http.StatusNotFound {
 		// The inbox does not type into this session either.
@@ -97,15 +102,10 @@ func (c *inboxCarrier) AcquireTyping(sessionID string) (func(), bool) {
 	}, true
 }
 
-// target returns the session a message goes to, and whether that is a live tab here.
-// A continued session is addressed by its newest id: its terminal shows that one.
-func (c *inboxCarrier) target(ctx context.Context, sessionID string) (string, bool) {
-	for _, candidate := range []string{c.NewestSession(sessionID), sessionID} {
-		if entry, ok := c.sessions.SessionEntry(ctx, candidate); ok && entry.Entrypoint == "cli" {
-			return candidate, true
-		}
-	}
-	return sessionID, false
+// isTab reports whether the session is a live tab here.
+func (c *inboxCarrier) isTab(ctx context.Context, sessionID string) bool {
+	entry, ok := c.sessions.SessionEntry(ctx, sessionID)
+	return ok && entry.Entrypoint == "cli"
 }
 
 // TypeIntoPane hands the message to the inbox. The name is the interface's.
@@ -133,8 +133,14 @@ func (c *inboxCarrier) deliver(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
-	target, ok := c.target(ctx, delivery.SessionID)
-	if !ok {
+	// A continued session is addressed by the id it goes on under: its terminal shows
+	// that one.
+	ids, target, clear := c.Continuation(delivery.SessionID)
+	if !clear {
+		return DeliveryBusy, "the continuation of session " + shortID(delivery.SessionID) +
+			" could not be read completely — nothing was sent"
+	}
+	if !c.isTab(ctx, target) {
 		// Headless sessions keep their own arm, which also handles permissions and
 		// resumes a session that has ended.
 		return c.noTab(ctx, delivery)
@@ -148,12 +154,25 @@ func (c *inboxCarrier) deliver(
 		message.Text = inboxAnswerLine(delivery, text)
 		message.AnswerID = inboxAnswerID(delivery)
 		message.ExpiresIn = inboxAnswerExpiry
-	} else if item, ok := c.earlier(ctx, target, delivery, message.Text); ok {
+		if verdict, reason, ok := c.answeredElsewhere(ctx, ids, target, message.Text); ok {
+			return verdict, reason
+		}
+	} else if item, ok := c.earlier(ctx, ids, delivery, message.Text); ok {
 		return inboxVerdict(item, needsProof)
 	}
+	return c.post(ctx, target, delivery, message, needsProof)
+}
+
+func (c *inboxCarrier) post(
+	ctx context.Context,
+	target string,
+	delivery *PaneDelivery,
+	message SessionInboxMessage,
+	needsProof bool,
+) (DeliveryVerdict, string) {
 	item, status, refusal, ok := c.inbox.Post(ctx, target, message)
 	if !ok {
-		if bare {
+		if message.AnswerID == "" {
 			// The next attempt looks for the line before it posts again.
 			delivery.PendingLine = message.Text
 		}
@@ -172,28 +191,59 @@ func (c *inboxCarrier) deliver(
 	}
 }
 
+// answeredElsewhere looks for an answer under the other ids of a continued session. The
+// inbox itself knows a repeated answer of one id only. ok is false when none has it.
+func (c *inboxCarrier) answeredElsewhere(
+	ctx context.Context,
+	ids []string,
+	target string,
+	line string,
+) (verdict DeliveryVerdict, reason string, ok bool) {
+	for _, id := range ids {
+		if id == target {
+			continue
+		}
+		items, read := c.inbox.Items(ctx, id)
+		if !read {
+			return DeliveryRetry, "wrapper unreachable — the inbox of the continued session could not be read", true
+		}
+		if item, found := pendingOrDone(items, "", line); found {
+			verdict, reason = inboxVerdict(item, true)
+			return verdict, reason, true
+		}
+	}
+	return "", "", false
+}
+
 // earlier returns the inbox item of an attempt that was not settled: by its id, or,
-// when no response had arrived, by its text. An item that never reached the session
-// does not count, the line is posted again.
+// when no response had arrived, by its text.
 func (c *inboxCarrier) earlier(
 	ctx context.Context,
-	target string,
+	ids []string,
 	delivery *PaneDelivery,
 	line string,
 ) (SessionInboxItem, bool) {
 	if delivery.InboxItemID == "" && delivery.PendingLine != line {
 		return SessionInboxItem{}, false
 	}
-	items, ok := c.inbox.Items(ctx, target)
-	if !ok {
-		return SessionInboxItem{}, false
+	for index := len(ids) - 1; index >= 0; index-- {
+		items, _ := c.inbox.Items(ctx, ids[index])
+		if item, ok := pendingOrDone(items, delivery.InboxItemID, line); ok {
+			return item, true
+		}
 	}
+	return SessionInboxItem{}, false
+}
+
+// pendingOrDone returns the newest item with the id, or with the text when id is
+// empty. An item that never reached the session does not count, the message is sent
+// again.
+func pendingOrDone(items []SessionInboxItem, id string, text string) (SessionInboxItem, bool) {
 	for index := len(items) - 1; index >= 0; index-- {
 		item := items[index]
-		if item.ID != delivery.InboxItemID && (delivery.InboxItemID != "" || item.Text != line) {
-			continue
+		if item.ID == id || (id == "" && item.Text == text) {
+			return item, item.State != SessionInboxExpired && item.State != SessionInboxSessionEnded
 		}
-		return item, item.State != SessionInboxExpired && item.State != SessionInboxSessionEnded
 	}
 	return SessionInboxItem{}, false
 }

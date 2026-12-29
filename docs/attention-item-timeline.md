@@ -296,7 +296,7 @@ Every message for a live tab session (a board answer, a gate line, a wake line, 
 - **Verdicts.** A board answer and a slash command are `ok` once the session has them, `busy` while they wait. A wake or gate line is `ok` once the inbox has accepted it, because nobody asks about it again. `unproven` is reported as an uncertain delivery and is not sent again.
 - **Repeats.** An answer carries its `answer_id`, so asking again returns the same item. It waits at most 5 minutes in the inbox and is posted again while its card is open; a withdrawn answer is gone after that time.
 - **No fallback to typing.** When claude-wrapper does not answer, the message may have been accepted, so the attempt ends as `retry`.
-- **A continued session** is addressed by its newest id while that is a live tab.
+- **A continued session** is addressed by the id its conversation goes on under; one that was used again after its continuation stays addressed itself. Before an answer is posted, the inboxes of the other ids are read: an answer one of them has, or still holds, is not posted a second time. When the chain or one of these inboxes cannot be read completely, nothing is sent.
 - **Long answers.** The inbox takes 2,000 characters. A longer answer is shortened and names `attention-ask poll <card>`, which prints all of it.
 - **Menu keys** are still pressed by the menu arm. It takes the wrapper's typing turn for that time, so no message is typed between two keys.
 

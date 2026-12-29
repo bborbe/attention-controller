@@ -309,8 +309,26 @@ func (c *paneCarrier) typingKey(sessionID string) string {
 	return key
 }
 
-// NewestSession returns the id the session's conversation goes on under.
-func (c *paneCarrier) NewestSession(sessionID string) string { return c.typingKey(sessionID) }
+// Continuation follows a session that was continued under new ids. ids is the whole
+// chain, sessionID first. current is the id the conversation goes on under: a session
+// that was used again after its continuation is current itself. clear is false when
+// the chain could not be read completely.
+func (c *paneCarrier) Continuation(sessionID string) (ids []string, current string, clear bool) {
+	chains, ok := c.transcripts.(continuationChainReader)
+	ends, endsOK := c.transcripts.(continuationEndReader)
+	if !ok || !endsOK {
+		return []string{sessionID}, sessionID, true
+	}
+	chain := chains.ContinuationChain(sessionID)
+	current = sessionID
+	for _, segment := range chain.Segments {
+		if len(ids) > 0 && current == ids[len(ids)-1] && ends.ContinuationEndsAt(current, segment.SessionID) {
+			current = segment.SessionID
+		}
+		ids = append(ids, segment.SessionID)
+	}
+	return ids, current, chain.Clear
+}
 
 // continuationLockKey resolves the session id the typing turn and the parked
 // redirect share: the newest id of the session's continuation chain on a clear

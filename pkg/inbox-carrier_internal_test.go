@@ -31,8 +31,27 @@ type inboxWrapper struct {
 	status int
 	// cutOff records the message and then drops the connection.
 	cutOff bool
+	// old is what the inbox holds for other sessions, oldStatus answers for them
+	// instead when it is set.
+	old       map[string][]SessionInboxItem
+	oldStatus int
 	// turn is the typing turn that is held, "" when none is.
 	turn string
+}
+
+func (w *inboxWrapper) serveOld(resp http.ResponseWriter, req *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/1.0/sessions/"), "/inbox")
+	items, ok := w.old[id]
+	switch {
+	case req.Method != http.MethodGet:
+		resp.WriteHeader(http.StatusTeapot)
+	case w.oldStatus != 0:
+		resp.WriteHeader(w.oldStatus)
+	case !ok:
+		resp.WriteHeader(http.StatusNotFound)
+	default:
+		_ = json.NewEncoder(resp).Encode(map[string]any{"items": items})
+	}
 }
 
 func (w *inboxWrapper) serveTurn(resp http.ResponseWriter, req *http.Request, turnID string) {
@@ -62,7 +81,7 @@ func (w *inboxWrapper) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if req.URL.Path != "/api/1.0/sessions/"+inboxCarrierSession+"/inbox" {
-		resp.WriteHeader(http.StatusTeapot)
+		w.serveOld(resp, req)
 		return
 	}
 	if req.Method == http.MethodGet {
@@ -114,7 +133,10 @@ func (w *inboxWrapper) texts() []string {
 type inboxPanes struct {
 	TabCarrier
 	verdict DeliveryVerdict
-	newest  string
+	// chain is the continuation, current its live end. Empty means not continued.
+	chain   []string
+	current string
+	unclear bool
 	// typing counts the turns that are held.
 	typing *int
 }
@@ -125,11 +147,11 @@ func (inboxPanes) TypeIntoPane(context.Context, *PaneDelivery, string, bool) (De
 	return "", ""
 }
 
-func (p inboxPanes) NewestSession(sessionID string) string {
-	if p.newest != "" {
-		return p.newest
+func (p inboxPanes) Continuation(sessionID string) ([]string, string, bool) {
+	if len(p.chain) == 0 {
+		return []string{sessionID}, sessionID, !p.unclear
 	}
-	return sessionID
+	return p.chain, p.current, !p.unclear
 }
 
 func (p inboxPanes) AcquireTyping(string) (func(), bool) {
@@ -148,12 +170,6 @@ type inboxSessions string
 
 func (s inboxSessions) SessionEntry(context.Context, string) (SessionEntry, bool) {
 	return SessionEntry{Entrypoint: string(s)}, s != ""
-}
-
-type onlySession string
-
-func (s onlySession) SessionEntry(_ context.Context, sessionID string) (SessionEntry, bool) {
-	return SessionEntry{Entrypoint: "cli"}, sessionID == string(s)
 }
 
 type inboxGuard bool
@@ -188,21 +204,77 @@ var _ = Describe("inbox carrier", func() {
 		carrier = build("cli", DeliveryOK)
 	})
 
-	It("addresses a continued session by its newest id while that is a live tab", func() {
-		old := answer()
-		old.SessionID = "aaaaaaaa-2222-4333-8444-555555555555"
-		carrier.TabCarrier = inboxPanes{newest: inboxCarrierSession}
-		// The stub answers for one session only, any other path is a teapot.
-		verdict, _ := carrier.TypeIntoPane(ctx, old, "yes", false)
-		Expect(verdict).To(Equal(DeliveryBusy))
-		Expect(wrapper.texts()).To(HaveLen(1))
-		Expect(old.SessionID).To(Equal("aaaaaaaa-2222-4333-8444-555555555555"))
+	Context("a session that was continued", func() {
+		const oldID = "aaaaaaaa-2222-4333-8444-555555555555"
 
-		carrier.TabCarrier = inboxPanes{newest: "gone"}
-		carrier.sessions = onlySession(inboxCarrierSession)
-		verdict, _ = carrier.TypeIntoPane(ctx, answer(), "yes", false)
-		Expect(verdict).To(Equal(DeliveryBusy))
-		Expect(wrapper.texts()).To(HaveLen(1))
+		var asked *PaneDelivery
+
+		BeforeEach(func() {
+			asked = answer()
+			asked.SessionID = oldID
+			wrapper.old = map[string][]SessionInboxItem{}
+			carrier.TabCarrier = inboxPanes{chain: []string{oldID, inboxCarrierSession}, current: inboxCarrierSession}
+		})
+
+		It("gets the answer under the id it goes on under", func() {
+			verdict, _ := carrier.TypeIntoPane(ctx, asked, "yes", false)
+			Expect(verdict).To(Equal(DeliveryBusy))
+			Expect(wrapper.texts()).To(HaveLen(1))
+			Expect(asked.SessionID).To(Equal(oldID))
+		})
+
+		DescribeTable("gets no second copy of an answer the old id has",
+			func(state SessionInboxItemState, verdict DeliveryVerdict, posted int) {
+				wrapper.old[oldID] = []SessionInboxItem{{
+					ID: "old", Text: renderBoardAnswerLine(asked, "yes", false), State: state,
+				}}
+				got, _ := carrier.TypeIntoPane(ctx, asked, "yes", false)
+				Expect(got).To(Equal(verdict))
+				Expect(wrapper.texts()).To(HaveLen(posted))
+			},
+			Entry("delivered", SessionInboxDelivered, DeliveryOK, 0),
+			Entry("ran", SessionInboxRan, DeliveryOK, 0),
+			Entry("still waiting there", SessionInboxAccepted, DeliveryBusy, 0),
+			Entry("unproven", SessionInboxUnproven, DeliveryRetry, 0),
+			Entry("expired unsent", SessionInboxExpired, DeliveryBusy, 1),
+			Entry("ended unsent", SessionInboxSessionEnded, DeliveryBusy, 1),
+		)
+
+		It("sends an answer with another text than the old id has", func() {
+			wrapper.old[oldID] = []SessionInboxItem{{ID: "old", Text: "something else", State: SessionInboxDelivered}}
+			verdict, _ := carrier.TypeIntoPane(ctx, asked, "yes", false)
+			Expect(verdict).To(Equal(DeliveryBusy))
+			Expect(wrapper.texts()).To(HaveLen(1))
+		})
+
+		It("sends nothing while the old id's inbox cannot be read", func() {
+			wrapper.oldStatus = http.StatusInternalServerError
+			verdict, _ := carrier.TypeIntoPane(ctx, asked, "yes", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(wrapper.bodies).To(BeEmpty())
+		})
+
+		It("finds a line it had handed to the old id", func() {
+			asked.InboxItemID = "old"
+			wrapper.old[oldID] = []SessionInboxItem{{ID: "old", Text: "/compact", State: SessionInboxRan}}
+			verdict, _ := carrier.TypeIntoPane(ctx, asked, "/compact", true)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(wrapper.bodies).To(BeEmpty())
+		})
+
+		It("sends nothing while the chain cannot be read completely", func() {
+			typing := 0
+			carrier.TabCarrier = inboxPanes{unclear: true, typing: &typing}
+			for _, bare := range []bool{false, true} {
+				verdict, reason := carrier.TypeIntoPane(ctx, answer(), "yes", bare)
+				Expect(verdict).To(Equal(DeliveryBusy))
+				Expect(reason).To(ContainSubstring("could not be read completely"))
+			}
+			_, ok := carrier.AcquireTyping(inboxCarrierSession)
+			Expect(ok).To(BeFalse())
+			Expect(typing).To(BeZero())
+			Expect(wrapper.bodies).To(BeEmpty())
+		})
 	})
 
 	Context("typing turn for menu keys", func() {
