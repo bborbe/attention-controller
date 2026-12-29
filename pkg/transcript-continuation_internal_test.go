@@ -163,6 +163,17 @@ var _ = Describe("transcript continuation proof", func() {
 			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeTrue())
 		})
 
+		It("counts a timestamp-less record in the continued transcript", func() {
+			// A mid-turn delivery can land in the continued transcript as an
+			// api-request-blob record with no timestamp; it quotes the exact
+			// delivered line and must still prove the answer.
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			blob := `{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"` + line + `"}]}}` + "\n"
+			writeTranscript(root, cont, blob)
+
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeTrue())
+		})
+
 		It("reports an unclear chain when several successors are named", func() {
 			writeTranscript(root, asker,
 				continuationLine(t0, asker, cont)+continuationLine(t0.Add(time.Minute), asker, cont2))
