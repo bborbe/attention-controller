@@ -1018,6 +1018,10 @@ func missingToggleDigits(
 		if !ok {
 			return nil, "menu row for " + strconv.Quote(label) + " not found"
 		}
+		if digit < 1 || digit > 9 {
+			return nil, "menu row for " + strconv.Quote(label) + " has digit " +
+				strconv.Itoa(digit) + " outside 1-9; nothing sent"
+		}
 		if menuRowTicked(screen, question, label) {
 			continue
 		}

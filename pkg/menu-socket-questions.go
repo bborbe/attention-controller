@@ -449,13 +449,11 @@ func reviewSubmitKey(screen MenuScreen) (string, bool) {
 	return "", false
 }
 
-// verifyReviewScreen checks the review screen is the card's own: it is the
-// review screen and it shows every answered question's chosen labels.
 // verifyReviewScreen checks the review screen is the card's own: the review
 // title, the review footer ("enter to confirm", never a question's footer),
-// every answered question's chosen labels on its own numbered review row — a
-// word that appears only in the title or the footer does not count — and no
-// answer row for a skipped or unanswered question.
+// every answered question's chosen labels on that question's own numbered
+// review row (a word in the title, the footer or another question's row does
+// not count), and no answer on a skipped or unanswered question's own row.
 func verifyReviewScreen(
 	screen MenuScreen,
 	questions []MenuQuestion,
@@ -470,52 +468,108 @@ func verifyReviewScreen(
 	rows := reviewAnswerRows(screen.Lines)
 	for i, question := range questions {
 		unit := units[i]
+		row, ok := questionReviewRow(rows, question)
 		if unit == nil || unit.Kind != OptionAnswerKind {
-			for _, label := range question.Labels {
-				if reviewRowHasLabel(rows, label) {
-					return "review screen shows an answer for the skipped " +
-						questionName(question.Tab) + " (" + strconv.Quote(label) +
-						"); nothing submitted"
-				}
+			if reason := verifySkippedReviewRow(question, row, ok); reason != "" {
+				return reason
 			}
 			continue
 		}
-		labels := unit.Values
-		if len(labels) == 0 {
-			labels = []string{unit.Value}
+		if !ok {
+			return "review screen shows no row for " + questionName(question.Tab) +
+				"; nothing submitted"
 		}
-		for _, label := range labels {
-			if !reviewRowHasLabel(rows, label) {
-				return "review screen does not show " + questionName(question.Tab) +
-					"'s answer " + strconv.Quote(label) + "; nothing submitted"
-			}
+		if reason := verifyAnsweredReviewRow(question, unit, row); reason != "" {
+			return reason
 		}
 	}
 	return ""
+}
+
+// verifySkippedReviewRow refuses a review screen that names an answer for a
+// skipped question.
+func verifySkippedReviewRow(question MenuQuestion, row reviewAnswerRow, found bool) string {
+	if !found {
+		return ""
+	}
+	for _, label := range question.Labels {
+		if containsMenuLabel(row.text, label) {
+			return "review screen shows an answer for the skipped " +
+				questionName(question.Tab) + " (" + strconv.Quote(label) +
+				"); nothing submitted"
+		}
+	}
+	return ""
+}
+
+// verifyAnsweredReviewRow refuses a review row that omits one of the
+// question's chosen labels.
+func verifyAnsweredReviewRow(
+	question MenuQuestion,
+	unit *Answer,
+	row reviewAnswerRow,
+) string {
+	labels := unit.Values
+	if len(labels) == 0 {
+		labels = []string{unit.Value}
+	}
+	for _, label := range labels {
+		if !containsMenuLabel(row.text, label) {
+			return "review screen does not show " + questionName(question.Tab) +
+				"'s answer " + strconv.Quote(label) + "; nothing submitted"
+		}
+	}
+	return ""
+}
+
+// reviewAnswerRow is one numbered row of the review screen.
+type reviewAnswerRow struct {
+	// text is the row without its leading number, normalized.
+	text string
 }
 
 // reviewAnswerRowRe matches a numbered review row ("1. Tab: label" or
 // "1. [✔] label").
 var reviewAnswerRowRe = regexp.MustCompile(`^\s*\d+\.\s+(.*)$`)
 
-// reviewAnswerRows returns the text of the review screen's numbered rows.
-func reviewAnswerRows(lines []string) []string {
-	rows := make([]string, 0, len(lines))
+// reviewAnswerRows returns the review screen's numbered rows.
+func reviewAnswerRows(lines []string) []reviewAnswerRow {
+	rows := make([]reviewAnswerRow, 0, len(lines))
 	for _, line := range lines {
 		if m := reviewAnswerRowRe.FindStringSubmatch(line); m != nil {
-			rows = append(rows, normalizeMenuLabel(m[1]))
+			rows = append(rows, reviewAnswerRow{text: normalizeMenuLabel(m[1])})
 		}
 	}
 	return rows
 }
 
-// reviewRowHasLabel reports whether one of the review's numbered rows carries
-// label as its own text.
-func reviewRowHasLabel(rows []string, label string) bool {
-	for _, row := range rows {
-		if containsMenuLabel(row, label) {
-			return true
+// questionReviewRow returns the review row that belongs to question: the row
+// prefixed with the question's tab ("<Tab>: ...") on a tabbed menu, or the one
+// answer row (not the Submit row) on a single-question menu.
+func questionReviewRow(rows []reviewAnswerRow, question MenuQuestion) (reviewAnswerRow, bool) {
+	tab := normalizeMenuLabel(question.Tab)
+	if tab == "" {
+		for _, row := range rows {
+			if !isReviewSubmitRow(row.text) {
+				return row, true
+			}
 		}
+		return reviewAnswerRow{}, false
+	}
+	prefix := strings.ToLower(tab) + ":"
+	for _, row := range rows {
+		if strings.HasPrefix(strings.ToLower(row.text), prefix) {
+			return row, true
+		}
+	}
+	return reviewAnswerRow{}, false
+}
+
+// isReviewSubmitRow reports whether a review row is the Submit row.
+func isReviewSubmitRow(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "submit", "submit answers":
+		return true
 	}
 	return false
 }
@@ -527,10 +581,28 @@ func containsMenuLabel(text, label string) bool {
 	if normalized == "" {
 		return false
 	}
-	pattern := regexp.MustCompile(
-		`(?:^|[^[:alnum:]_])` + regexp.QuoteMeta(normalized) + `(?:$|[^[:alnum:]_])`,
-	)
-	return pattern.MatchString(text)
+	for start := 0; start < len(text); {
+		idx := strings.Index(text[start:], normalized)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(normalized)
+		if (pos == 0 || !isLabelWordByte(text[pos-1])) &&
+			(end == len(text) || !isLabelWordByte(text[end])) {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+// isLabelWordByte reports whether b is a word byte for label matching.
+func isLabelWordByte(b byte) bool {
+	return b == '_' ||
+		(b >= '0' && b <= '9') ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z')
 }
 
 // submitReviewScreen submits the review screen once and confirms the menu
