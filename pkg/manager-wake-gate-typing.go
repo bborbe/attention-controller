@@ -4,7 +4,12 @@
 
 package pkg
 
-import "github.com/golang/glog"
+import (
+	"strings"
+	"time"
+
+	"github.com/golang/glog"
+)
 
 // deferredGate is a gate transition that has not been typed yet. It keeps its
 // delivery across passes: the carrier's record of a line it already typed lives
@@ -12,11 +17,22 @@ import "github.com/golang/glog"
 type deferredGate struct {
 	record   ManagerGateRecord
 	delivery *PaneDelivery
+	// tries counts the attempts that ended in a retry; notBefore is when the next
+	// one may run, so a composer that stays taken is not probed on every pass.
+	tries     int
+	notBefore time.Time
+	// unrecorded counts the attempts the store refused to record.
+	unrecorded int
 }
 
+// maxUnrecordedGateTries is how often a transition is tried while the store does
+// not take its record. With the backoff between the tries that is about half an
+// hour; after it the transition is dropped with one warning.
+const maxUnrecordedGateTries = 10
+
 // typeGateRecords types one line per transition and records one emission per
-// typed line. A transition whose line was not confirmed is kept for the next
-// pass, whatever the verdict: the tracker reports each transition only once.
+// typed line. A transition whose line was not confirmed is kept for a later pass,
+// whatever the verdict: the tracker reports each transition only once.
 //
 // ⚠️ A lost-sight HELD record (its detail is managerUntrackedDetail) is
 // bookkeeping and is never announced. ⚠️ The emission's ManagerSession is the
@@ -44,6 +60,10 @@ func (p *wakePass) typeGateRecords(
 		if !ok {
 			continue
 		}
+		if p.now.Time().Before(gate.notBefore) {
+			p.keepGates(manager, gate)
+			continue
+		}
 		state, ok := bySession[record.Session]
 		if !ok {
 			// A deferred transition can outlive the session's tracked state.
@@ -57,27 +77,58 @@ func (p *wakePass) typeGateRecords(
 				manager,
 				reason,
 			)
-			p.deferGates(manager, verdict, gates[i:]...)
+			p.keepGates(manager, gates[i:]...)
 			return
 		}
 		if verdict != DeliveryOK {
-			p.deferGates(manager, verdict, gate)
+			p.deferGate(manager, verdict, reason, gate)
 			continue
 		}
 		p.recordGateEmission(state, item)
 	}
 }
 
-// deferGates keeps transitions that were not typed for the next pass.
-func (p *wakePass) deferGates(manager string, verdict DeliveryVerdict, gates ...deferredGate) {
+// deferGate keeps a transition whose attempt typed no confirmed line. A session
+// that is merely busy is tried on the next pass; any other reason waits longer
+// after each try. A transition the store keeps refusing to record is dropped.
+func (p *wakePass) deferGate(
+	manager string,
+	verdict DeliveryVerdict,
+	reason string,
+	gate deferredGate,
+) {
+	if verdict == DeliveryBusy {
+		p.keepGates(manager, gate)
+		return
+	}
+	gate.tries++
+	if strings.Contains(reason, unrecordedLineMarker) {
+		gate.unrecorded++
+	}
+	if gate.unrecorded >= maxUnrecordedGateTries {
+		glog.Warningf(
+			"job=manager-wake action=gate_dropped manager=%s session=%s tries=%d reason=%q",
+			manager, gate.record.Session, gate.tries, reason,
+		)
+		return
+	}
+	if gate.tries == 1 {
+		glog.V(2).Infof(
+			"job=manager-wake action=gate_deferred manager=%s session=%s verdict=%s reason=%q",
+			manager, gate.record.Session, verdict, reason,
+		)
+	}
+	now := p.now.Time()
+	gate.notBefore = now.Add(pendingBackoff(gate.tries, now))
+	p.keepGates(manager, gate)
+}
+
+// keepGates holds transitions in memory for a later pass.
+func (p *wakePass) keepGates(manager string, gates ...deferredGate) {
 	if p.job.deferredGates == nil {
 		p.job.deferredGates = map[string][]deferredGate{}
 	}
 	p.job.deferredGates[manager] = append(p.job.deferredGates[manager], gates...)
-	glog.V(2).Infof(
-		"job=manager-wake action=gate_deferred manager=%s gates=%d verdict=%s",
-		manager, len(gates), verdict,
-	)
 }
 
 // mergeGateRecords puts the deferred transitions before the new ones. A session

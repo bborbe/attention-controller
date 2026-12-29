@@ -366,6 +366,9 @@ one whose pane the carrier refuses, is logged once and **parked**; the park clea
 on the next pass. A session another delivery is typing into is **not** parked: the batch keeps its
 place. A gate transition that was not typed, for any reason, is held in memory and typed on a later
 pass, also after a park clears, unless the session has reported a newer one or its card was closed.
+The pause between two tries grows up to five minutes; a transition whose record the store refuses ten
+times is dropped with one warning (`action=gate_dropped`). A line that belongs to no single card is
+recorded per pane before it is typed, because it has no card to store a submit intent under.
 Two overlapping passes cannot double-type an entry: the second is skipped, and the next pass diffs
 against the set the first committed.
 

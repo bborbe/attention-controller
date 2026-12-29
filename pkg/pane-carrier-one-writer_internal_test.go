@@ -110,9 +110,15 @@ func (w *sharedDtachWriter) DtachSocketVerify(_ context.Context, _, _ string) bo
 type sharedTranscript struct {
 	*fakeTranscriptReader
 	boxes map[string]*sharedComposer
+	// wideOnly models a turn further back than the narrow tail: only a search
+	// from a byte mark finds it.
+	wideOnly bool
 }
 
-func (t *sharedTranscript) HoldsLine(sessionID, line string, _ *int64) bool {
+func (t *sharedTranscript) HoldsLine(sessionID, line string, since *int64) bool {
+	if t.wideOnly && since == nil {
+		return false
+	}
 	for _, turn := range t.boxes[sessionID].submitted() {
 		if strings.Contains(turn, line) {
 			return true
