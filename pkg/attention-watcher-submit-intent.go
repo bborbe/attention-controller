@@ -145,6 +145,7 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 		sessionID,
 		intent.Line,
 		submitIntentSince(intent),
+		intent.OffsetSessionID,
 		itemNotBefore(item),
 	) {
 		// ⚠️ FAIL CLOSED: the delivered outcome is recorded FIRST. Clearing the
@@ -395,11 +396,22 @@ func (j *attentionWatcherJob) submitIntentTranscriptBehind(
 	if !intent.HasOffset {
 		return true
 	}
-	nowAt, ok := j.transcripts.Offset(sessionID)
-	if !ok {
+	// ⚠️ A byte offset belongs to one file: the mark is compared only with the
+	// file it was read from. A pre-change intent carries no session id — its
+	// mark is the asker's own file. When the session continued since the mark,
+	// the old offset is never applied to the new file: the transcript moved on.
+	markSession := intent.OffsetSessionID
+	if markSession == "" {
+		markSession = sessionID
+	}
+	mark := transcriptMarkFor(j.transcripts, sessionID)
+	if !mark.HasOffset {
 		return true
 	}
-	return nowAt-intent.Offset < transcriptLagBytes
+	if mark.SessionID != markSession {
+		return false
+	}
+	return mark.Offset-intent.Offset < transcriptLagBytes
 }
 
 // itemNotBefore returns the answer time the transcript proof must never read

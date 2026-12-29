@@ -7,6 +7,7 @@ package pkg
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,7 +100,7 @@ var _ = Describe("transcript continuation proof", func() {
 			since := int64(0)
 			Expect(reader.HoldsLine(asker, line, &since)).To(BeFalse())
 
-			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeTrue())
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, asker, answerAt)).To(BeTrue())
 		})
 
 		It("does not count copied history before the continuation time", func() {
@@ -109,7 +110,7 @@ var _ = Describe("transcript continuation proof", func() {
 			writeTranscript(root, cont, timedUserLine(t0.Add(-10*time.Second), line))
 
 			Expect(reader.HoldsLineAcrossContinuation(
-				asker, line, nil, t0.Add(-20*time.Second),
+				asker, line, nil, asker, t0.Add(-20*time.Second),
 			)).To(BeFalse())
 		})
 
@@ -119,7 +120,7 @@ var _ = Describe("transcript continuation proof", func() {
 
 			// The line is after the continuation but before the answer.
 			Expect(reader.HoldsLineAcrossContinuation(
-				asker, line, nil, t0.Add(20*time.Second),
+				asker, line, nil, asker, t0.Add(20*time.Second),
 			)).To(BeFalse())
 		})
 
@@ -132,7 +133,7 @@ var _ = Describe("transcript continuation proof", func() {
 			writeTranscript(root, cont2, timedUserLine(t0.Add(5*time.Minute+10*time.Second), line))
 
 			Expect(reader.HoldsLineAcrossContinuation(
-				asker, line, nil, t0.Add(5*time.Minute+5*time.Second),
+				asker, line, nil, asker, t0.Add(5*time.Minute+5*time.Second),
 			)).To(BeTrue())
 		})
 
@@ -142,14 +143,14 @@ var _ = Describe("transcript continuation proof", func() {
 
 			chain := reader.continuationChain(asker)
 			Expect(chain.Clear).To(BeFalse())
-			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeFalse())
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, asker, answerAt)).To(BeFalse())
 		})
 
 		It("never reports an answer that is in no transcript as delivered", func() {
 			writeTranscript(root, asker, continuationLine(t0, asker, cont))
 			writeTranscript(root, cont, timedUserLine(answerAt.Add(time.Minute), "unrelated output"))
 
-			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeFalse())
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, asker, answerAt)).To(BeFalse())
 		})
 
 		It("keeps the asker's own transcript read unchanged: a timestamp-less record still matches", func() {
@@ -160,7 +161,7 @@ var _ = Describe("transcript continuation proof", func() {
 			blob := `{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"` + line + `"}]}}` + "\n"
 			writeTranscript(root, asker, blob)
 
-			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeTrue())
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, asker, answerAt)).To(BeTrue())
 		})
 
 		It("counts a timestamp-less record in the continued transcript", func() {
@@ -171,7 +172,7 @@ var _ = Describe("transcript continuation proof", func() {
 			blob := `{"type":"api-request-blob","message":{"role":"user","content":[{"type":"text","text":"` + line + `"}]}}` + "\n"
 			writeTranscript(root, cont, blob)
 
-			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, answerAt)).To(BeTrue())
+			Expect(reader.HoldsLineAcrossContinuation(asker, line, nil, asker, answerAt)).To(BeTrue())
 		})
 
 		It("reports an unclear chain when several successors are named", func() {
@@ -185,6 +186,43 @@ var _ = Describe("transcript continuation proof", func() {
 			writeTranscript(root, asker, continuationLine(t0, asker, cont))
 
 			Expect(reader.continuationChain(asker).Clear).To(BeFalse())
+		})
+	})
+
+	Describe("OffsetAcrossContinuation and the byte mark", func() {
+		It("returns the newest session's file and size", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			contContent := timedUserLine(t0.Add(time.Minute), "output")
+			writeTranscript(root, cont, contContent)
+
+			mark, ok := reader.OffsetAcrossContinuation(asker)
+			Expect(ok).To(BeTrue())
+			Expect(mark.SessionID).To(Equal(cont))
+			Expect(mark.Offset).To(Equal(int64(len(contContent))))
+			Expect(mark.HasOffset).To(BeTrue())
+		})
+
+		It("applies a byte mark only to the file it was read from", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			// Filler after the line pushes it out of the reader's backup window
+			// behind the mark, so a mark taken after it cannot see the line.
+			contContent := timedUserLine(answerAt.Add(44*time.Second), line) +
+				strings.Repeat(timedUserLine(answerAt.Add(45*time.Second), "later output"), 200)
+			writeTranscript(root, cont, contContent)
+
+			// A mark taken in the continued file AFTER the line must not count the
+			// line: the mark belongs to that file.
+			markAfter := int64(len(contContent))
+			Expect(reader.HoldsLineAcrossContinuation(
+				asker, line, &markAfter, cont, answerAt,
+			)).To(BeFalse())
+
+			// A mark from the asker's own file is applied to the asker's file only;
+			// the continued transcript is still read from the continuation time.
+			oldMark := int64(0)
+			Expect(reader.HoldsLineAcrossContinuation(
+				asker, line, &oldMark, asker, answerAt,
+			)).To(BeTrue())
 		})
 	})
 

@@ -837,6 +837,23 @@ func (n *notifyingAttentionStore) RecordSubmitIntent(
 	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset)
 }
 
+// RecordSubmitIntentSession delegates and never signals, like RecordSubmitIntent.
+func (n *notifyingAttentionStore) RecordSubmitIntentSession(
+	ctx context.Context,
+	itemID ItemID,
+	line string,
+	offset int64,
+	hasOffset bool,
+	offsetSessionID string,
+) error {
+	if sessionStore, ok := n.store.(SubmitIntentSessionStore); ok {
+		return sessionStore.RecordSubmitIntentSession(
+			ctx, itemID, line, offset, hasOffset, offsetSessionID,
+		)
+	}
+	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset)
+}
+
 // RecordSubmitIntentEnter delegates and never signals, for the same reason
 // RecordSubmitIntent does not: it changes no rendered item.
 func (n *notifyingAttentionStore) RecordSubmitIntentEnter(

@@ -287,8 +287,7 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 			" no longer holds the typed line and the transcript does not show it — " +
 			"delivery uncertain"
 	}
-	if nowAt, known := c.transcripts.Offset(delivery.SessionID); known &&
-		delivery.HasPendingAt && nowAt-delivery.PendingAt < transcriptLagBytes {
+	if c.transcriptBehind(delivery) {
 		return DeliveryRetry, "dtach session " + short +
 			" composer empty; transcript still behind — waiting"
 	}
@@ -476,15 +475,17 @@ func (c *paneCarrier) dtachSend(
 		return DeliveryRetry, "dtach session " + short +
 			" changed before the text — no socket write sent"
 	}
-	markAt, markOK := c.transcripts.Offset(delivery.SessionID)
+	mark := c.transcriptMark(delivery.SessionID)
+	markAt, markOK := mark.Offset, mark.HasOffset
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	delivery.PendingAtSessionID = mark.SessionID
 	delivery.PendingEnterSent = false
 	delivery.PendingEnterProven = false
 	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
 	// no intent loses the evidence of whether Enter was sent if the process dies.
-	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK, mark.SessionID); err != nil {
 		delivery.clearPending()
 		return DeliveryRetry, "dtach session " + short +
 			" submit intent could not be recorded — no keystroke sent"

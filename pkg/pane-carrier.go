@@ -103,6 +103,11 @@ type PaneDelivery struct {
 	PendingAt int64
 	// HasPendingAt reports whether PendingAt is meaningful.
 	HasPendingAt bool
+	// PendingAtSessionID is the session whose transcript file PendingAt was read
+	// from. A byte mark belongs to one file: when the session continued in a new
+	// id after the mark, the mark stays on the old file and is never applied to
+	// the new one.
+	PendingAtSessionID string
 	// PendingEnterSent records that THIS delivery object has sent at least one
 	// Enter for PendingLine — across every submit call, not only the current
 	// attempt loop. It starts true for a marker restored from the durable store
@@ -629,8 +634,7 @@ func (c *paneCarrier) retypeGuard(
 			" no longer holds the typed line and the transcript does not show it — " +
 			"delivery uncertain"
 	}
-	if nowAt, ok := c.transcripts.Offset(delivery.SessionID); ok &&
-		delivery.HasPendingAt && nowAt-delivery.PendingAt < transcriptLagBytes {
+	if c.transcriptBehind(delivery) {
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 			" composer empty; transcript still behind — waiting"
 	}
@@ -754,13 +758,15 @@ func (c *paneCarrier) send(
 	line string,
 	bare bool,
 ) (DeliveryVerdict, string) {
-	markAt, markOK := c.transcripts.Offset(delivery.SessionID)
+	mark := c.transcriptMark(delivery.SessionID)
+	markAt, markOK := mark.Offset, mark.HasOffset
 	// Record the intent BEFORE the text goes in. A crash, a restart, or a submit
 	// that lands before the composer is ever polled otherwise leaves the next
 	// attempt with no marker AND no byte mark to bound its transcript scan.
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	delivery.PendingAtSessionID = mark.SessionID
 	delivery.PendingEnterSent = false
 	delivery.PendingEnterProven = false
 	// ⚠️ Persist the intent BEFORE any keystroke, so a crash cannot lose it. The
@@ -784,7 +790,7 @@ func (c *paneCarrier) send(
 	// whether Enter was sent if the process dies, so the keystroke is not sent.
 	// Nothing was typed, so the in-process marker is cleared and the next attempt
 	// may type the line cleanly.
-	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK, mark.SessionID); err != nil {
 		delivery.clearPending()
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 			" submit intent could not be recorded — no keystroke sent"
@@ -835,6 +841,7 @@ func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDel
 	delivery.PendingLine = intent.Line
 	delivery.PendingAt = intent.Offset
 	delivery.HasPendingAt = intent.HasOffset
+	delivery.PendingAtSessionID = intent.OffsetSessionID
 	// ⚠️ A marker restored from the durable store was typed by another process,
 	// which may already have sent an Enter: treat an Enter as sent and keep the
 	// conservative uncertain path.
@@ -854,13 +861,24 @@ func (c *paneCarrier) recordSubmitIntent(
 	line string,
 	offset int64,
 	hasOffset bool,
+	offsetSessionID string,
 ) error {
 	if c.intents == nil {
 		return nil
 	}
-	if err := c.intents.RecordSubmitIntent(
-		ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset,
-	); err != nil {
+	// Record the byte mark WITH the session whose transcript file it was read
+	// from, so a restart never applies it to a different file.
+	var err error
+	if sessionStore, ok := c.intents.(SubmitIntentSessionStore); ok {
+		err = sessionStore.RecordSubmitIntentSession(
+			ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset, offsetSessionID,
+		)
+	} else {
+		err = c.intents.RecordSubmitIntent(
+			ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset,
+		)
+	}
+	if err != nil {
 		glog.V(2).Infof(
 			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
@@ -1318,6 +1336,7 @@ func (d *PaneDelivery) clearPending() {
 	d.PendingLine = ""
 	d.PendingAt = 0
 	d.HasPendingAt = false
+	d.PendingAtSessionID = ""
 	d.PendingEnterSent = false
 	d.PendingEnterProven = false
 }
@@ -1336,15 +1355,61 @@ func (d *PaneDelivery) notBefore() time.Time {
 }
 
 // holdsLine proves the delivery's line against the transcript, following the
-// asker's `continued-in` chain to the live session. A continued transcript is
-// read only from its continuation time onward and never before the answer.
+// asker's `continued-in` chain to the live session. The byte mark applies only
+// to the file it was read from (PendingAtSessionID), and a continued transcript
+// is read only from its continuation time onward and never before the answer.
 func (c *paneCarrier) holdsLine(delivery *PaneDelivery, line string, since *int64) bool {
 	if reader, ok := c.transcripts.(continuationProofReader); ok {
 		return reader.HoldsLineAcrossContinuation(
-			delivery.SessionID, line, since, delivery.notBefore(),
+			delivery.SessionID, line, since, delivery.PendingAtSessionID, delivery.notBefore(),
 		)
 	}
 	return c.transcripts.HoldsLine(delivery.SessionID, line, since)
+}
+
+// transcriptMark returns the transcript byte mark taken before typing, with the
+// session id whose file it was read from (the newest session in the chain).
+func (c *paneCarrier) transcriptMark(sessionID string) transcriptProofMark {
+	if reader, ok := c.transcripts.(continuationProofReader); ok {
+		mark, ok := reader.OffsetAcrossContinuation(sessionID)
+		if !ok {
+			return transcriptProofMark{}
+		}
+		return mark
+	}
+	offset, ok := c.transcripts.Offset(sessionID)
+	if !ok {
+		return transcriptProofMark{}
+	}
+	return transcriptProofMark{SessionID: sessionID, Offset: offset, HasOffset: true}
+}
+
+// transcriptBehind reports whether the transcript is still within the lag
+// window past the pending mark, where the line's absence proves nothing.
+// ⚠️ A byte offset belongs to one file: the mark is compared only with the file
+// it was read from. When the session continued in a new id since the mark, the
+// old offset is never applied to the new file — the transcript has moved on, so
+// the lag has elapsed.
+func (c *paneCarrier) transcriptBehind(delivery *PaneDelivery) bool {
+	if !delivery.HasPendingAt {
+		return false
+	}
+	markSession := delivery.PendingAtSessionID
+	if markSession == "" {
+		// A pre-change mark carries no session id: it was read from the asker's
+		// own transcript.
+		markSession = delivery.SessionID
+	}
+	mark := c.transcriptMark(delivery.SessionID)
+	if !mark.HasOffset {
+		return false
+	}
+	if mark.SessionID != markSession {
+		// The session continued since the mark: the old offset belongs to the old
+		// file and is never applied to the new one. The transcript has moved on.
+		return false
+	}
+	return mark.Offset-delivery.PendingAt < transcriptLagBytes
 }
 
 // Compile-time guard: the carrier must satisfy its own interface, and the

@@ -24,11 +24,25 @@ func (a *attentionStore) RecordSubmitIntent(
 	offset int64,
 	hasOffset bool,
 ) error {
+	return a.RecordSubmitIntentSession(ctx, itemID, line, offset, hasOffset, "")
+}
+
+// RecordSubmitIntentSession is RecordSubmitIntent that also records the session
+// whose transcript file the byte mark was read from.
+func (a *attentionStore) RecordSubmitIntentSession(
+	ctx context.Context,
+	itemID ItemID,
+	line string,
+	offset int64,
+	hasOffset bool,
+	offsetSessionID string,
+) error {
 	intent := SubmitIntent{
-		Line:       line,
-		Offset:     offset,
-		HasOffset:  hasOffset,
-		RecordedAt: a.currentDateTimeGetter.Now(),
+		Line:            line,
+		Offset:          offset,
+		HasOffset:       hasOffset,
+		OffsetSessionID: offsetSessionID,
+		RecordedAt:      a.currentDateTimeGetter.Now(),
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.submitIntents.Add(ctx, tx, itemID.String(), intent)

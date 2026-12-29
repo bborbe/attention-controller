@@ -31,6 +31,12 @@ type SubmitIntent struct {
 	Offset int64 `json:"offset"`
 	// HasOffset reports whether Offset is meaningful.
 	HasOffset bool `json:"has_offset"`
+	// OffsetSessionID is the session whose transcript file Offset was read from.
+	// A byte offset belongs to one file: when the session continued in a new id
+	// after the mark, the mark stays on the old file and is never applied to the
+	// new one. Empty for an intent persisted before this field existed — read as
+	// the asker's own file.
+	OffsetSessionID string `json:"offset_session_id,omitempty"`
 	// RecordedAt is when the intent was written.
 	RecordedAt libtime.DateTime `json:"recorded_at"`
 	// EnterSent records that an Enter was sent for this line. It is kept apart
@@ -41,6 +47,21 @@ type SubmitIntent struct {
 	EntersSent int `json:"enters_sent,omitempty"`
 	// LastEnterAt is when the last Enter was sent.
 	LastEnterAt *libtime.DateTime `json:"last_enter_at,omitempty"`
+}
+
+// SubmitIntentSessionStore is the optional form of SubmitIntentStore that also
+// records which session's transcript the byte mark was read from. A store that
+// does not implement it keeps the old RecordSubmitIntent (the mark is then read
+// as the asker's own file).
+type SubmitIntentSessionStore interface {
+	RecordSubmitIntentSession(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+		offsetSessionID string,
+	) error
 }
 
 // SubmitIntentStore persists the submit-intent so a restart can read it.
