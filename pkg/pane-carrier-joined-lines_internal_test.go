@@ -1,0 +1,321 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"errors"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("a composer holding joined carrier lines", func() {
+	const (
+		sessionID = "11111111-2222-3333-4444-555555555555"
+		tty       = "/dev/ttys004"
+		cardA     = "aaaaaaaaaaaaaaaa"
+		cardB     = "bbbbbbbbbbbbbbbb"
+		answerA   = "Operator answer, via attention board: allow [" + cardA + "]"
+		answerB   = "Operator answer, via attention board: deny [" + cardB + "]"
+		gateLine  = "attention gate: cccccccccccccccc (worker): 5 minutes"
+	)
+
+	var (
+		ctx     context.Context
+		box     *sharedComposer
+		base    *fakePaneWriter
+		reader  *sharedTranscript
+		store   *fakePaneTypedLineStore
+		guard   *fakeAnswerGuard
+		viaPane bool
+		carrier *paneCarrier
+	)
+
+	newCarrier := func() *paneCarrier {
+		var writer PaneTextWriter = &sharedPaneWriter{
+			fakePaneWriter: base, boxes: map[int]*sharedComposer{7: box},
+		}
+		if !viaPane {
+			writer = &sharedDtachWriter{
+				fakeDtachWriter: &fakeDtachWriter{
+					fakePaneWriter: base,
+					sockets:        map[string]string{sessionID: "/tmp/a.sock"},
+					statuses:       map[string]string{sessionID: "idle"},
+				},
+				box: box,
+			}
+		}
+		c := &paneCarrier{
+			writer:          writer,
+			transcripts:     reader,
+			typedLines:      store,
+			submitWaitPolls: 3,
+			submitAttempts:  2,
+		}
+		c.SetAnswerGuard(guard)
+		return c
+	}
+
+	useRoute := func(pane bool) {
+		viaPane = pane
+		if !pane {
+			base.panes = map[int]Pane{}
+			base.sessionPanes = map[string]SessionPaneResult{
+				sessionID: {Found: false, Reason: "no-pane"},
+			}
+		}
+		carrier = newCarrier()
+	}
+
+	key := func() int {
+		if viaPane {
+			return 7
+		}
+		return dtachTypedKey(sessionID)
+	}
+
+	typed := func(line, card string) typedLine {
+		return typedLine{
+			sessionID: sessionID, line: line, bare: card == "", at: 100, hasAt: true,
+			storeItemID: card,
+		}
+	}
+
+	// join records the lines as typed one after the other with no Enter between.
+	join := func(lines ...typedLine) {
+		for _, line := range lines {
+			carrier.rememberTyped(ctx, key(), line)
+			box.text += line.line
+		}
+	}
+
+	sendAnswer := func(card, text string) DeliveryVerdict {
+		verdict, _ := carrier.TypeIntoPane(
+			ctx, &PaneDelivery{SessionID: sessionID, StoreItemID: card}, text, false,
+		)
+		return verdict
+	}
+
+	sendGate := func() DeliveryVerdict {
+		verdict, _ := carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: sessionID}, gateLine, true)
+		return verdict
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		box = &sharedComposer{}
+		base = &fakePaneWriter{
+			sessionTTY: map[string]string{sessionID: tty},
+			entries: map[string]SessionEntry{
+				sessionID: {SessionID: sessionID, PID: 4242, Entrypoint: "cli", CWD: "/tmp/ws"},
+			},
+			panes: map[int]Pane{7: {PaneID: 7, TTYName: tty}},
+		}
+		reader = &sharedTranscript{
+			fakeTranscriptReader: &fakeTranscriptReader{offsets: map[string]int64{sessionID: 100}},
+			boxes:                map[string]*sharedComposer{sessionID: box},
+		}
+		store = &fakePaneTypedLineStore{}
+		guard = &fakeAnswerGuard{waiting: true}
+	})
+
+	DescribeTable("is submitted with exactly one Enter, and each line counts as delivered once",
+		func(pane bool, answerFirst bool, restart bool) {
+			useRoute(pane)
+			first, second := typed(answerA, cardA), typed(gateLine, "")
+			if !answerFirst {
+				first, second = second, first
+			}
+			join(first, second)
+			if restart {
+				carrier = newCarrier()
+			}
+
+			Expect(sendGate()).To(Equal(DeliveryOK))
+			Expect(sendAnswer(cardA, "allow")).To(Equal(DeliveryOK))
+			Expect(box.enters).To(Equal(1))
+			Expect(box.submitted()).To(Equal([]string{first.line + second.line}))
+			Expect(box.read()).To(BeEmpty())
+			Expect(store.lines).To(BeEmpty())
+		},
+		Entry("pane, answer first", true, true, false),
+		Entry("pane, gate line first", true, false, false),
+		Entry("pane, answer first, after a restart", true, true, true),
+		Entry("pane, gate line first, after a restart", true, false, true),
+		Entry("dtach, answer first", false, true, false),
+		Entry("dtach, gate line first", false, false, false),
+		Entry("dtach, answer first, after a restart", false, true, true),
+		Entry("dtach, gate line first, after a restart", false, false, true),
+	)
+
+	DescribeTable("submits two joined answers with one Enter", func(pane bool) {
+		useRoute(pane)
+		join(typed(answerA, cardA), typed(answerB, cardB))
+		Expect(sendAnswer(cardB, "deny")).To(Equal(DeliveryOK))
+		Expect(sendAnswer(cardA, "allow")).To(Equal(DeliveryOK))
+		Expect(box.enters).To(Equal(1))
+		Expect(box.submitted()).To(Equal([]string{answerA + answerB}))
+		Expect(guard.calls).To(BeNumerically(">=", 2))
+	},
+		Entry("pane", true),
+		Entry("dtach", false),
+	)
+
+	It("submits three joined lines with one Enter", func() {
+		useRoute(true)
+		join(typed(answerA, cardA), typed(gateLine, ""), typed(answerB, cardB))
+		Expect(sendGate()).To(Equal(DeliveryOK))
+		Expect(box.enters).To(Equal(1))
+		Expect(box.submitted()).To(Equal([]string{answerA + gateLine + answerB}))
+	})
+
+	DescribeTable("is submitted before a later delivery types its own line", func(pane bool) {
+		useRoute(pane)
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		Expect(sendAnswer(cardB, "deny")).To(Equal(DeliveryOK))
+		Expect(box.submitted()).To(Equal([]string{answerA + gateLine, answerB}))
+		Expect(box.enters).To(Equal(2))
+	},
+		Entry("pane", true),
+		Entry("dtach", false),
+	)
+
+	DescribeTable("gets no Enter and keeps its text when a human touched it",
+		func(pane bool, edit func(string) string) {
+			useRoute(pane)
+			join(typed(answerA, cardA), typed(gateLine, ""))
+			box.text = edit(box.text)
+			before := box.text
+			Expect(sendGate()).To(Equal(DeliveryRetry))
+			Expect(sendAnswer(cardA, "allow")).To(Equal(DeliveryRetry))
+			Expect(box.enters).To(Equal(0))
+			Expect(box.read()).To(Equal(before))
+		},
+		Entry("pane, prefix", true, func(s string) string { return "x" + s }),
+		Entry("pane, suffix", true, func(s string) string { return s + " x" }),
+		Entry("pane, text between the lines", true, func(string) string { return answerA + " " + gateLine }),
+		Entry("pane, one character missing", true, func(s string) string { return s[:len(s)-1] }),
+		Entry("dtach, prefix", false, func(s string) string { return "x" + s }),
+		Entry("dtach, suffix", false, func(s string) string { return s + " x" }),
+		Entry("dtach, one character missing", false, func(s string) string { return s[:len(s)-1] }),
+	)
+
+	DescribeTable("gets no Enter when an answer in it no longer waits", func(pane bool) {
+		useRoute(pane)
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		guard.waiting = false
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(guard.last.StoreItemID).To(Equal(cardA))
+		Expect(box.enters).To(Equal(0))
+		Expect(box.read()).To(Equal(answerA + gateLine))
+	},
+		Entry("pane", true),
+		Entry("dtach", false),
+	)
+
+	It("gets no Enter when one of its lines already reached the session", func() {
+		useRoute(true)
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		box.turns = []string{answerA}
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(box.enters).To(Equal(0))
+	})
+
+	It("gets no Enter when a slash command is part of it", func() {
+		useRoute(true)
+		join(typed("/compact", ""), typed(gateLine, ""))
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(box.enters).To(Equal(0))
+	})
+
+	It("gets no Enter when an answer in it names no card", func() {
+		useRoute(true)
+		untied := typed("Operator answer, via attention board: allow", "")
+		untied.bare = false
+		join(untied, typed(gateLine, ""))
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(box.enters).To(Equal(0))
+	})
+
+	DescribeTable("never gets a second Enter when the first one was swallowed",
+		func(pane bool, restart bool) {
+			useRoute(pane)
+			box.swallowEnter = true
+			join(typed(answerA, cardA), typed(gateLine, ""))
+			for i := 0; i < 3; i++ {
+				Expect(sendGate()).To(Equal(DeliveryRetry))
+				if restart {
+					carrier = newCarrier()
+				}
+			}
+			Expect(sendAnswer(cardA, "allow")).To(Equal(DeliveryRetry))
+			Expect(box.enters).To(Equal(1))
+		},
+		Entry("pane", true, false),
+		Entry("pane, after a restart", true, true),
+		Entry("dtach", false, false),
+		Entry("dtach, after a restart", false, true),
+	)
+
+	It("gets no Enter when the Enter could not be recorded first", func() {
+		useRoute(true)
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		store.err = errors.New("banana")
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(box.enters).To(Equal(0))
+
+		store.err = nil
+		Expect(sendGate()).To(Equal(DeliveryOK))
+		Expect(box.enters).To(Equal(1))
+	})
+
+	It("stays blocked when the record holds only the last line", func() {
+		useRoute(true)
+		store.lines = map[int]PaneTypedLine{
+			7: {SessionID: sessionID, Line: gateLine, Bare: true, At: 100, HasAt: true},
+		}
+		box.text = answerA + gateLine
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(box.enters).To(Equal(0))
+	})
+
+	It("does not report a third delivery as possibly sent while the box waits", func() {
+		useRoute(true)
+		box.swallowEnter = true
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		_, reason := carrier.TypeIntoPane(
+			ctx, &PaneDelivery{SessionID: sessionID, StoreItemID: cardB}, "deny", false,
+		)
+		Expect(isUncertainDelivery(reason)).To(BeFalse())
+		_, reason = carrier.TypeIntoPane(
+			ctx, &PaneDelivery{SessionID: sessionID, StoreItemID: cardA}, "allow", false,
+		)
+		Expect(isUncertainDelivery(reason)).To(BeTrue())
+	})
+
+	It("recognises a join the terminal wrapped", func() {
+		useRoute(true)
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		text := answerA + gateLine
+		_, ok := carrier.joinedLines(7, "", ComposerObservation{
+			State: ComposerBusy, Live: true, Rows: []string{text[:70], text[70:]},
+		})
+		Expect(ok).To(BeTrue())
+	})
+
+	It("tells the answer arm that its line is part of a join until the Enter was sent", func() {
+		useRoute(true)
+		box.swallowEnter = true
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		delivery := &PaneDelivery{SessionID: sessionID, StoreItemID: cardA}
+		obs, ok := carrier.ObserveDeliveryComposer(ctx, delivery)
+		Expect(ok).To(BeTrue())
+		Expect(carrier.ComposerHoldsJoinedLine(ctx, delivery, obs, answerA)).To(BeTrue())
+		Expect(carrier.ComposerHoldsJoinedLine(ctx, delivery, obs, answerB)).To(BeFalse())
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(carrier.ComposerHoldsJoinedLine(ctx, delivery, obs, answerA)).To(BeFalse())
+	})
+})

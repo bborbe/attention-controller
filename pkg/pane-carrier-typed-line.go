@@ -54,6 +54,58 @@ type typedLine struct {
 	enterSent  bool
 	enterCount int
 	enterAt    libtime.DateTime
+	// earlier holds the lines typed before this one and not proven submitted,
+	// newest first; joinEntered reports that the one Enter for the composer that
+	// holds them joined was sent.
+	earlier     []typedLine
+	joinEntered bool
+}
+
+// record returns the durable form of the line.
+func (t typedLine) record() PaneTypedLine {
+	record := PaneTypedLine{
+		SessionID:   t.sessionID,
+		Line:        t.line,
+		Bare:        t.bare,
+		At:          t.at,
+		HasAt:       t.hasAt,
+		StoreItemID: t.storeItemID,
+		AnswerID:    t.answerID,
+		EnterSent:   t.enterSent,
+		EntersSent:  t.enterCount,
+		JoinEntered: t.joinEntered,
+	}
+	if !t.enterAt.Time().IsZero() {
+		at := t.enterAt
+		record.LastEnterAt = &at
+	}
+	for _, earlier := range t.earlier {
+		record.Earlier = append(record.Earlier, earlier.record())
+	}
+	return record
+}
+
+// typedLineOf returns the in-process form of a durable record.
+func typedLineOf(record PaneTypedLine) typedLine {
+	typed := typedLine{
+		sessionID:   record.SessionID,
+		line:        record.Line,
+		bare:        record.Bare,
+		at:          record.At,
+		hasAt:       record.HasAt,
+		storeItemID: record.StoreItemID,
+		answerID:    record.AnswerID,
+		enterSent:   record.EnterSent,
+		enterCount:  record.EntersSent,
+		joinEntered: record.JoinEntered,
+	}
+	if record.LastEnterAt != nil {
+		typed.enterAt = *record.LastEnterAt
+	}
+	for _, earlier := range record.Earlier {
+		typed.earlier = append(typed.earlier, typedLineOf(earlier))
+	}
+	return typed
 }
 
 // rememberTyped records the line about to be typed into the pane, and persists
@@ -64,6 +116,7 @@ func (c *paneCarrier) rememberTyped(ctx context.Context, pane int, typed typedLi
 	if c.typed == nil {
 		c.typed = map[int]typedLine{}
 	}
+	typed.earlier = earlierTypedLines(c.typed[pane], typed.line)
 	c.typed[pane] = typed
 	// ⚠️ Persist while still holding the lock: a stale snapshot written after an
 	// unlock could overwrite a newer line's durable record under concurrent
@@ -74,28 +127,26 @@ func (c *paneCarrier) rememberTyped(ctx context.Context, pane int, typed typedLi
 // persistTyped writes the record to the durable store. A failure is logged, not
 // fatal: the delivery proceeds and only loses crash protection.
 func (c *paneCarrier) persistTyped(ctx context.Context, pane int, typed typedLine) {
-	if c.typedLines == nil {
-		return
-	}
-	record := PaneTypedLine{
-		SessionID:   typed.sessionID,
-		Line:        typed.line,
-		Bare:        typed.bare,
-		At:          typed.at,
-		HasAt:       typed.hasAt,
-		StoreItemID: typed.storeItemID,
-		AnswerID:    typed.answerID,
-		EnterSent:   typed.enterSent,
-		EntersSent:  typed.enterCount,
-	}
-	if !typed.enterAt.Time().IsZero() {
-		at := typed.enterAt
-		record.LastEnterAt = &at
-	}
-	err := c.typedLines.RecordTypedLine(ctx, pane, record)
-	if err != nil {
+	if err := c.storeTyped(ctx, pane, typed); err != nil {
 		glog.V(2).Infof("carrier=record-typed pane=%d error=%v", pane, err)
 	}
+}
+
+// storeTyped writes the record to the durable store; a carrier without a store
+// has nothing to write.
+func (c *paneCarrier) storeTyped(ctx context.Context, pane int, typed typedLine) error {
+	if c.typedLines == nil {
+		return nil
+	}
+	return c.typedLines.RecordTypedLine(ctx, pane, typed.record())
+}
+
+// forgetTypedRecord drops the whole record of a pane.
+func (c *paneCarrier) forgetTypedRecord(ctx context.Context, pane int) {
+	c.typedMu.Lock()
+	line := c.typed[pane].line
+	c.typedMu.Unlock()
+	c.forgetTyped(ctx, pane, line)
 }
 
 // forgetTyped drops the record once that line is proven submitted, in memory
@@ -171,21 +222,7 @@ func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
 		if _, exists := c.typed[pane]; exists {
 			continue
 		}
-		typed := typedLine{
-			sessionID:   line.SessionID,
-			line:        line.Line,
-			bare:        line.Bare,
-			at:          line.At,
-			hasAt:       line.HasAt,
-			storeItemID: line.StoreItemID,
-			answerID:    line.AnswerID,
-			enterSent:   line.EnterSent,
-			enterCount:  line.EntersSent,
-		}
-		if line.LastEnterAt != nil {
-			typed.enterAt = *line.LastEnterAt
-		}
-		c.typed[pane] = typed
+		c.typed[pane] = typedLineOf(line)
 	}
 }
 

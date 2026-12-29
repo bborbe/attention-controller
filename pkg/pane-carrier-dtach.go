@@ -155,6 +155,11 @@ func (c *paneCarrier) typeIntoDtach(
 	); verdict != "" {
 		return verdict, why
 	}
+	if obs, verdict, why = c.dtachRecoverJoined(
+		ctx, key, delivery, socket, line, obs,
+	); verdict != "" {
+		return verdict, why
+	}
 	if verdict, why = c.dtachSubmitOwnLine(
 		ctx, key, delivery, socket, line, bare, obs,
 	); verdict != "" {
