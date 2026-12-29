@@ -161,7 +161,10 @@ func menuHeading(lines []string, topLine int) (string, string, string) {
 	}
 	for i := questionLine - 1; i >= 0; i-- {
 		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
-			if strings.HasPrefix(trimmed, "Ask") {
+			// ⚠️ The live 2.1.358 multi-question strip starts with "Ask" like a
+			// single-question header ("Ask  Run2A   Run2B   Submit"); it is the
+			// strip when it carries a Submit tab.
+			if strings.HasPrefix(trimmed, "Ask") && !hasSubmitTab(trimmed) {
 				header = trimmed
 			} else {
 				tabStrip = trimmed
@@ -170,6 +173,30 @@ func menuHeading(lines []string, topLine int) (string, string, string) {
 		}
 	}
 	return question, header, tabStrip
+}
+
+// hasSubmitTab reports whether a heading line carries a Submit tab as its own
+// whitespace-separated token: both the glyph strip ("✔ Submit →") and the
+// glyph-less strip ("Ask  Run2A   Run2B   Submit") do.
+func hasSubmitTab(line string) bool {
+	for _, field := range strings.Fields(line) {
+		if strings.EqualFold(field, "Submit") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPromptLine reports whether the captured lines carry the input prompt: a
+// line whose trimmed text starts with the prompt glyph. A capture with neither
+// an open menu nor a prompt line is a partial repaint, not a closed menu.
+func hasPromptLine(lines []string) bool {
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "❯") {
+			return true
+		}
+	}
+	return false
 }
 
 // ComposerText returns the text on the screen's last prompt line, or "".
