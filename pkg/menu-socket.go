@@ -386,7 +386,15 @@ func (s *vtScreen) handleRune(r rune) {
 	case '\r':
 		s.col = 0
 	case '\n':
-		s.row++
+		// A terminal scrolls when a line feed arrives on its bottom row; the TUI
+		// draws the full screen plus the status bar, so without the scroll the
+		// last rows overlap and the footer is overwritten.
+		if s.row >= s.rows-1 {
+			s.scrollUp()
+			s.row = s.rows - 1
+		} else {
+			s.row++
+		}
 		s.col = 0
 	case '\b':
 		if s.col > 0 {
@@ -404,6 +412,13 @@ func (s *vtScreen) handleRune(r rune) {
 		}
 		s.put(r)
 	}
+}
+
+// scrollUp moves every row up by one and blanks the last row, the way a
+// terminal scrolls when a line feed arrives on its bottom row.
+func (s *vtScreen) scrollUp() {
+	copy(s.grid, s.grid[1:])
+	s.grid[s.rows-1] = nil
 }
 
 func (s *vtScreen) put(ch rune) {
@@ -1434,11 +1449,35 @@ func (c *winchCapturer) Capture(
 		return MenuScreen{}, err
 	}
 	lines := VTLines(raw, rows, cols)
+	// A repaint that carries no visible text (measured live: the 6-byte clear
+	// "\x1b[H\x1b[J" the TUI sends before its redraw) is not a screen: attach
+	// again instead of returning an empty view the caller would read as closed.
+	for attempt := 1; !hasVisibleLines(lines) && attempt < menuCaptureAttempts; attempt++ {
+		raw, err = c.attach(ctx, socket, rows, cols-1, cols, 2*time.Second)
+		if err != nil {
+			return MenuScreen{}, err
+		}
+		lines = VTLines(raw, rows, cols)
+	}
 	screen := ParseMenuScreen(lines)
 	if !screen.Open {
 		return MenuScreen{Open: false, Lines: lines}, nil
 	}
 	return screen, nil
+}
+
+// menuCaptureAttempts bounds how often a capture re-attaches when the repaint
+// carried no visible text.
+const menuCaptureAttempts = 3
+
+// hasVisibleLines reports whether the screen has any non-blank line.
+func hasVisibleLines(lines []string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // safeSessionFile restricts the marker file name to session-id characters.

@@ -153,14 +153,21 @@ func (m *questionScreenMatcher) VerifyQuestionScreen(
 	return verifyMenuFooter(screen, question)
 }
 
-// IsReviewScreen reports whether the captured lines carry the multi-question
-// review screen's title: a line whose trimmed text is "Review your answers"
-// (optionally followed by more words on that title line).
+// IsReviewScreen reports whether the captured screen is the review screen: a
+// line whose trimmed text is "Review your answers" (the old layout), or a
+// numbered "Submit answers" option row (the live 2.1.358 layout, which draws
+// the answers as "<Tab>: <answer>" rows and the Submit answers / Cancel rows
+// as options, with no title).
 func (m *questionScreenMatcher) IsReviewScreen(screen MenuScreen) bool {
 	for _, line := range screen.Lines {
 		trimmed := strings.ToLower(strings.TrimSpace(line))
 		if trimmed == "review your answers" ||
 			strings.HasPrefix(trimmed, "review your answers ") {
+			return true
+		}
+	}
+	for _, option := range screen.Options {
+		if strings.EqualFold(strings.TrimSpace(option.Label), "Submit answers") {
 			return true
 		}
 	}
@@ -193,13 +200,17 @@ func (m *questionScreenMatcher) VerifyReviewScreen(
 	if !m.IsReviewScreen(screen) {
 		return "menu is not the review screen"
 	}
-	if footer := strings.ToLower(screen.Footer); !strings.Contains(footer, "enter to confirm") {
+	// The old review layout draws "enter to confirm"; the live 2.1.358 review
+	// screen is an ordinary single-select menu ("enter to select").
+	footer := strings.ToLower(screen.Footer)
+	if !strings.Contains(footer, "to navigate") || !strings.Contains(footer, "esc to cancel") ||
+		(!strings.Contains(footer, "enter to confirm") &&
+			!strings.Contains(footer, "enter to select")) {
 		return "menu footer " + strconv.Quote(screen.Footer) + " is not the review screen's"
 	}
-	rows := m.reviewAnswerRows(screen.Lines)
 	for i, question := range questions {
 		unit := units[i]
-		row, ok := m.questionReviewRow(rows, question)
+		row, ok := m.questionReviewRow(screen.Lines, question)
 		if unit == nil || unit.Kind != OptionAnswerKind {
 			if reason := m.verifySkippedReviewRow(question, row, ok); reason != "" {
 				return reason
@@ -402,16 +413,19 @@ func (m *questionScreenMatcher) reviewAnswerRows(lines []string) []reviewAnswerR
 	return rows
 }
 
-// questionReviewRow returns the review row that belongs to question: the row
-// prefixed with the question's tab ("<Tab>: ...") on a tabbed menu, or the one
-// answer row (not the Submit row) on a single-question menu.
+// questionReviewRow returns the review screen's answer text for question: a
+// line prefixed with the question's tab ("Run3A:          TEST green" in the
+// live 2.1.358 layout), or a numbered row carrying the tab prefix ("1. Color:
+// green" in the old layout). On a single-question menu without a tab prefix,
+// the first numbered non-Submit row is the answer. The tab prefix itself is
+// stripped, so a label that equals the tab name cannot match it.
 func (m *questionScreenMatcher) questionReviewRow(
-	rows []reviewAnswerRow,
+	lines []string,
 	question MenuQuestion,
 ) (reviewAnswerRow, bool) {
 	tab := normalizeMenuLabel(question.Tab)
 	if tab == "" {
-		for _, row := range rows {
+		for _, row := range m.reviewAnswerRows(lines) {
 			if !m.isReviewSubmitRow(row.text) {
 				return row, true
 			}
@@ -419,9 +433,22 @@ func (m *questionScreenMatcher) questionReviewRow(
 		return reviewAnswerRow{}, false
 	}
 	prefix := strings.ToLower(tab) + ":"
-	for _, row := range rows {
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			return reviewAnswerRow{
+				text: normalizeMenuLabel(trimmed[len(prefix):]),
+			}, true
+		}
+	}
+	for _, row := range m.reviewAnswerRows(lines) {
 		if strings.HasPrefix(strings.ToLower(row.text), prefix) {
-			return row, true
+			return reviewAnswerRow{
+				text: normalizeMenuLabel(row.text[len(prefix):]),
+			}, true
 		}
 	}
 	return reviewAnswerRow{}, false
