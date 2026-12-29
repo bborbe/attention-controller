@@ -15,6 +15,7 @@ import (
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/run"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -201,6 +202,8 @@ type PaneCarrier interface {
 // by a newer answer — is never pressed into the session.
 //
 // ⚠️ It is an optional interface: a carrier without one keeps its old path.
+//
+//counterfeiter:generate -o ../mocks/delivery-answer-guard.go --fake-name DeliveryAnswerGuard . DeliveryAnswerGuard
 type DeliveryAnswerGuard interface {
 	// DeliveryAnswerStillWaiting reports whether the delivery's answer
 	// generation is still the card's waiting answer. A read failure answers
@@ -360,12 +363,14 @@ type paneCarrier struct {
 	strandedEnterRetryWait time.Duration
 }
 
-// currentTime returns the carrier's clock (time.Now unless a spec injected one).
+// currentTime returns the carrier's clock (the wall clock unless a spec injected
+// one).
 func (c *paneCarrier) currentTime() time.Time {
 	if c.now != nil {
 		return c.now()
 	}
-	return time.Now()
+	clock := libtime.NewCurrentDateTime()
+	return clock.Now().Time()
 }
 
 // strandedEnterWait returns how long after an Enter a retry waits before it may
@@ -1047,12 +1052,11 @@ func (c *paneCarrier) submit(
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
 		}
-		// ⚠️ The fixed Enter limit holds inside the loop too: a retry that may
-		// press up to submitAttempts Enters must not push the total past it.
-		if delivery.PendingEnterCount >= maxStrandedEnters {
-			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " holds this answer after " +
-				strconv.Itoa(delivery.PendingEnterCount) +
-				" Enters — waiting for the transcript"
+		// ⚠️ The fixed Enter limit holds inside the loop too, and a retry after
+		// an Enter already sent waits the bounded window first — the pane twin of
+		// dtachSubmitOwnLine's wait.
+		if verdict, why := c.paneEnterWaitVerdict(delivery, pane, line, attempt); verdict != "" {
+			return verdict, why
 		}
 		// ⚠️ Re-read the card directly before the Enter: the Stop-hook pointer
 		// poll (or another arm) can take the answer between the start of the
@@ -1107,6 +1111,28 @@ func (c *paneCarrier) submit(
 	return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
 		", but the composer changed after " + strconv.Itoa(c.submitAttempts) +
 		" Enters (" + describeComposer(obs) + ") — delivery uncertain"
+}
+
+// paneEnterWaitVerdict refuses a submit that would press Enter past the fixed
+// limit or inside the bounded wait after an Enter already sent for this line.
+// The wait applies on the FIRST attempt of a call only: later attempts in the
+// same call are separated by enterSettle and re-read the composer each time.
+func (c *paneCarrier) paneEnterWaitVerdict(
+	delivery *PaneDelivery,
+	pane int,
+	line string,
+	attempt int,
+) (DeliveryVerdict, string) {
+	if delivery.PendingEnterCount >= maxStrandedEnters {
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) + " holds this answer after " +
+			strconv.Itoa(delivery.PendingEnterCount) + " Enters — waiting for the transcript"
+	}
+	if attempt == 1 && delivery.PendingLine == line && delivery.PendingEnterSent &&
+		c.currentTime().Sub(delivery.PendingEnterAt) < c.strandedEnterWait() {
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+			" holds this answer and an Enter was already sent — waiting for the transcript"
+	}
+	return "", ""
 }
 
 // waitForDrawn polls until the composer holds the WHOLE typed line.

@@ -36,6 +36,9 @@ type fakePaneWriter struct {
 	composer     map[int]ComposerState
 	// composerLine is the text the composer holds when it is busy.
 	composerLine map[int]string
+	// composerRows, when set for a pane, are the composer rows ObserveComposer
+	// returns instead of the single composerLine row (continuation-row layouts).
+	composerRows map[int][]string
 	// swallowEnter models the TUI dropping the `\r`: the composer keeps the
 	// typed line instead of submitting it.
 	swallowEnter bool
@@ -178,7 +181,11 @@ func (f *fakePaneWriter) ObserveComposer(_ context.Context, pane int) ComposerOb
 	obs := ComposerObservation{State: f.composer[pane], Live: !f.notLive}
 	if obs.State == ComposerBusy {
 		obs.Line = f.composerLine[pane]
-		obs.Rows = []string{f.composerLine[pane]}
+		if rows, ok := f.composerRows[pane]; ok {
+			obs.Rows = rows
+		} else {
+			obs.Rows = []string{f.composerLine[pane]}
+		}
 	}
 	if f.flipAfterObs > 0 && f.observations == f.flipAfterObs {
 		f.composer[pane] = f.flipState
@@ -825,6 +832,46 @@ var _ = Describe("pane carrier", func() {
 			Expect(reason).To(ContainSubstring("submitted"))
 		})
 
+		// The pane submit path waits the bounded window after an Enter already
+		// sent for this line before pressing Enter again.
+		It("waits inside the window after an Enter was already sent for this line", func() {
+			writer.swallowEnter = false
+			t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+			carrier.now = func() time.Time { return t0 }
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			delivery.PendingEnterSent = true
+			delivery.PendingEnterCount = 1
+			delivery.PendingEnterAt = t0
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("Enter was already sent — waiting for the transcript"))
+			Expect(writer.sent).To(BeEmpty())
+		})
+
+		// The pane route recognises a draft drawn on the continuation row below an
+		// empty prompt row, the same layout the dtach route handles.
+		It("submits a pane draft on the continuation row below an empty prompt row", func() {
+			writer.swallowEnter = false
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.composerRows = map[int][]string{7: {"", line}}
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
+			Expect(writer.sent[0].text).To(Equal("\r"))
+		})
+
 		// A failed Enter record fails closed: the line is typed, but no Enter is sent.
 		It("sends no Enter when the Enter record cannot be written", func() {
 			writer.swallowEnter = false
@@ -1035,12 +1082,17 @@ var _ = Describe("pane carrier", func() {
 		It("submits its own stranded line on the next attempt instead of refusing", func() {
 			writer.swallowEnter = true
 			transcript.holds[sessionID] = false
+			t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+			now := t0
+			carrier.now = func() time.Time { return now }
 			verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(writer.composer[7]).To(Equal(ComposerBusy))
 			sentBefore := len(writer.sent)
 
-			// The Enter now lands; the composer still holds OUR line.
+			// The Enter now lands; the composer still holds OUR line. Past the
+			// bounded wait after the swallowed Enter.
+			now = t0.Add(10 * time.Second)
 			writer.swallowEnter = false
 			writer.onEnter = func() { transcript.holds[sessionID] = true }
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)

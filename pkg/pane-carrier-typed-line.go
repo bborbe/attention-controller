@@ -6,12 +6,27 @@ package pkg
 
 import (
 	"context"
+	"regexp"
 	"strconv"
-	"time"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
+
+// cardMarkerPattern matches the trailing marker renderBoardAnswerLine appends:
+// `[<item-id>]` or `[<item-id> @ <answered-at>]`.
+var cardMarkerPattern = regexp.MustCompile(`\[([^\[\]\s]+)(?: @ ([^\]]+))?\]$`)
+
+// cardFromRenderedLine recovers the card id and answered-at stamp from a
+// rendered board-answer line, so a stranded line restored from a record written
+// before the card id was stored can still be re-read against its own card.
+func cardFromRenderedLine(line string) (string, string) {
+	m := cardMarkerPattern.FindStringSubmatch(line)
+	if m == nil {
+		return "", ""
+	}
+	return m[1], m[2]
+}
 
 // typedLine is the last line the carrier typed into one pane.
 //
@@ -38,7 +53,7 @@ type typedLine struct {
 	// line, so the fixed Enter limit holds across retries of a stranded line.
 	enterSent  bool
 	enterCount int
-	enterAt    time.Time
+	enterAt    libtime.DateTime
 }
 
 // rememberTyped records the line about to be typed into the pane, and persists
@@ -73,8 +88,8 @@ func (c *paneCarrier) persistTyped(ctx context.Context, pane int, typed typedLin
 		EnterSent:   typed.enterSent,
 		EntersSent:  typed.enterCount,
 	}
-	if !typed.enterAt.IsZero() {
-		at := libtime.DateTime(typed.enterAt)
+	if !typed.enterAt.Time().IsZero() {
+		at := typed.enterAt
 		record.LastEnterAt = &at
 	}
 	err := c.typedLines.RecordTypedLine(ctx, pane, record)
@@ -117,7 +132,7 @@ func (c *paneCarrier) rememberTypedEnter(
 	}
 	typed.enterSent = delivery.PendingEnterSent
 	typed.enterCount = delivery.PendingEnterCount
-	typed.enterAt = delivery.PendingEnterAt
+	typed.enterAt = libtime.DateTime(delivery.PendingEnterAt)
 	c.typed[pane] = typed
 	// ⚠️ Persist while still holding the lock: a stale snapshot written after an
 	// unlock could overwrite or resurrect the durable record under concurrent
@@ -168,7 +183,7 @@ func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
 			enterCount:  line.EntersSent,
 		}
 		if line.LastEnterAt != nil {
-			typed.enterAt = line.LastEnterAt.Time()
+			typed.enterAt = *line.LastEnterAt
 		}
 		c.typed[pane] = typed
 	}
@@ -226,17 +241,31 @@ func (c *paneCarrier) submitStranded(
 	typed typedLine,
 	obs ComposerObservation,
 ) (DeliveryVerdict, string) {
+	storeItemID, answerStamp := typed.storeItemID, ""
+	if storeItemID == "" {
+		storeItemID, answerStamp = cardFromRenderedLine(typed.line)
+	}
+	if storeItemID == "" && !typed.bare {
+		// ⚠️ Answer text we cannot tie to a card is never Entered: drop our claim
+		// on it so it is treated as foreign composer text instead of wedging
+		// every later delivery to this session. A bare line (a wake line) names
+		// no card and is not an answer; the answer guard skips it.
+		c.forgetTyped(ctx, pane, typed.line)
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+			" composer holds text this delivery did not type — no keystroke sent"
+	}
 	leftover := &PaneDelivery{
 		SessionID:         typed.sessionID,
 		Pane:              pane,
-		StoreItemID:       typed.storeItemID,
+		StoreItemID:       storeItemID,
 		AnswerID:          typed.answerID,
+		AnswerStamp:       answerStamp,
 		PendingLine:       typed.line,
 		PendingAt:         typed.at,
 		HasPendingAt:      typed.hasAt,
 		PendingEnterSent:  typed.enterSent,
 		PendingEnterCount: typed.enterCount,
-		PendingEnterAt:    typed.enterAt,
+		PendingEnterAt:    typed.enterAt.Time(),
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {

@@ -38,11 +38,17 @@ func (j *attentionWatcherJob) DeliveryAnswerStillWaiting(
 	if item.AnsweredAt == nil {
 		return false
 	}
-	// ⚠️ The generation comparison is exact even when the delivery's id is empty:
-	// a delivery built for a pre-change answer (no answer id) must not pass once
-	// the card carries a newer answer generation. A differing answered-at stamp
-	// catches a re-answer whose generation id is still empty.
-	if item.AnswerID != delivery.AnswerID {
+	// ⚠️ The generation comparison is exact when the delivery carries an answer
+	// id. A delivery with NO answer id (a legacy stranded answer line whose
+	// record predates the field, or a pre-change answer) is tied to the card by
+	// its answered-at stamp alone: no stamp means it cannot be tied, so it fails
+	// closed; a stamp that differs from the card's answered_at is a superseded
+	// answer and is refused.
+	if delivery.AnswerID != "" {
+		if item.AnswerID != delivery.AnswerID {
+			return false
+		}
+	} else if delivery.AnswerStamp == "" {
 		return false
 	}
 	if delivery.AnswerStamp != "" && item.AnsweredAt != nil &&

@@ -730,16 +730,41 @@ func (c *paneCarrier) dtachSubmitStranded(
 	if dd == nil {
 		return DeliveryRefuse, "no dtach delivery configured"
 	}
+	short := shortID(typed.sessionID)
+	storeItemID, answerStamp := typed.storeItemID, ""
+	if storeItemID == "" {
+		storeItemID, answerStamp = cardFromRenderedLine(typed.line)
+	}
+	if storeItemID == "" && !typed.bare {
+		// ⚠️ Answer text we cannot tie to a card is never Entered: drop our claim
+		// on it so it is treated as foreign composer text instead of wedging
+		// every later delivery to this session. A bare line (a wake line) names
+		// no card and is not an answer; the answer guard skips it.
+		c.forgetTyped(ctx, dtachTypedKey(typed.sessionID), typed.line)
+		return DeliveryRetry, "dtach session " + short +
+			" composer holds text this delivery did not type — no socket write sent"
+	}
+	if typed.enterSent {
+		if typed.enterCount >= maxStrandedEnters {
+			return DeliveryRetry, "dtach session " + short + " holds this answer after " +
+				strconv.Itoa(typed.enterCount) + " Enters — waiting for the transcript"
+		}
+		if c.currentTime().Sub(typed.enterAt.Time()) < c.strandedEnterWait() {
+			return DeliveryRetry, "dtach session " + short +
+				" holds this answer and an Enter was already sent — waiting for the transcript"
+		}
+	}
 	leftover := &PaneDelivery{
 		SessionID:         typed.sessionID,
-		StoreItemID:       typed.storeItemID,
+		StoreItemID:       storeItemID,
 		AnswerID:          typed.answerID,
+		AnswerStamp:       answerStamp,
 		PendingLine:       typed.line,
 		PendingAt:         typed.at,
 		HasPendingAt:      typed.hasAt,
 		PendingEnterSent:  typed.enterSent,
 		PendingEnterCount: typed.enterCount,
-		PendingEnterAt:    typed.enterAt,
+		PendingEnterAt:    typed.enterAt.Time(),
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {

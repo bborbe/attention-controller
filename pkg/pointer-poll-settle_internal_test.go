@@ -214,6 +214,17 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
 		})
 
+		// A legacy delivery (a stranded answer line restored from a record written
+		// before the answer id was stored) carries no answer id; its answered-at
+		// stamp ties it to the card's current answer.
+		It("is true for a legacy delivery tied by its answered-at stamp", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = ""
+			delivery.AnswerStamp = item.AnsweredAt.Time().UTC().Format(time.RFC3339)
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeTrue())
+		})
+
 		It("is false when the delivery's answered-at stamp differs from the card", func() {
 			item := pushHeldAnswer()
 			delivery := deliveryFor(item)
