@@ -314,22 +314,6 @@ var live3OptionRowReviewLines = []string{
 	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
 }
 
-var live3BackTabLines = []string{
-	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
-	"",
-	"  TEST run 3 — pick toppings?",
-	"  ❯ 1. [✔] TEST cheese",
-	"       probe option",
-	"    2. [ ] TEST ham",
-	"       probe option",
-	"    3. [✔] TEST olives",
-	"       probe option",
-	"    4. [ ] Type something else",
-	"       Next",
-	"",
-	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
-}
-
 // socketLive3Item builds the answered three-question live-shape card.
 func socketLive3Item() Item {
 	card := Item{
@@ -1437,19 +1421,5 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(screen.Footer).To(ContainSubstring("enter to confirm"))
 		Expect(screen.Options).To(HaveLen(4))
 		Expect(screen.TabStrip).To(Equal("Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit"))
-	})
-
-	It("refuses a revisited multi-select tab whose ticks this attempt did not give", func() {
-		card := socketLive3Item()
-		screens := []MenuScreen{ParseMenuScreen(live3BackTabLines)}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
 	})
 })

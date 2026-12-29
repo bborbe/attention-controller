@@ -34,8 +34,9 @@ type QuestionScreenMatcher interface {
 		wanted []string,
 		allowProgress bool,
 	) string
-	// IsReviewScreen reports whether the captured lines carry the review
-	// screen's title.
+	// IsReviewScreen reports whether the captured screen is the review screen:
+	// the old layout's "Review your answers" title, or the live layout's
+	// numbered "Submit answers" option row.
 	IsReviewScreen(screen MenuScreen) bool
 	// ReviewSubmitKey returns the key that submits the review screen: the
 	// Submit row's own digit when it carries one, else Enter for the bare row.

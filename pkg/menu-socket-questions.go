@@ -132,14 +132,10 @@ func (d *menuSocketDeliverer) answerQuestionTab(
 	st, hasInFlight := d.inFlightState(sessionID, itemID)
 	allowProgress := hasInFlight && tabAnswered(st, idx) ||
 		(question.Multi && hasInFlight && st.sentToggles && st.multiQuestion == idx)
-	// A retry whose screen still shows a tab this route already answered: when
-	// the tick is the card's own answer, only the advance key is sent; when the
-	// earlier key did not register (no tick) the normal path answers it again;
-	// a tick this route did not send is refused as half answered.
-	if !skip && !question.Multi && hasInFlight && tabAnswered(st, idx) &&
-		menuRowTicked(screen, question, wanted[0]) {
-		return d.continueSingleAnsweredTab(ctx, socket, screen, question, wanted)
-	}
+	// A retry whose screen still shows a tab this route already answered: a
+	// tick this attempt did not give is refused as half answered (see
+	// VerifyQuestionScreen below); a screen without the tick is answered again
+	// by the normal path.
 	if reason := d.matcher.VerifyQuestionScreen(screen, question, wanted, allowProgress); reason != "" {
 		return true, DeliveryRefuse, reason
 	}
@@ -168,25 +164,6 @@ func (d *menuSocketDeliverer) answerQuestionTab(
 		d.recordAnsweredTab(sessionID, itemID, idx)
 	}
 	return handled, verdict, reason
-}
-
-// continueSingleAnsweredTab advances past a single-select tab this route
-// already answered when the screen still shows it ticked with the card's own
-// answer: only the advance key is sent.
-func (d *menuSocketDeliverer) continueSingleAnsweredTab(
-	ctx context.Context,
-	socket string,
-	screen MenuScreen,
-	question MenuQuestion,
-	wanted []string,
-) (bool, DeliveryVerdict, string) {
-	if reason := d.matcher.VerifyQuestionScreen(screen, question, wanted, true); reason != "" {
-		return true, DeliveryRefuse, reason
-	}
-	if err := d.send(ctx, socket, "\t"); err != nil {
-		return true, DeliveryRetry, "send Tab into dtach socket failed: " + err.Error()
-	}
-	return false, "", ""
 }
 
 // sendQuestionKeys sends one question's keys and records the printable digits

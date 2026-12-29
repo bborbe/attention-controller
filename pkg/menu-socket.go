@@ -1478,6 +1478,9 @@ func (c *winchCapturer) Capture(
 	// "\x1b[H\x1b[J" the TUI sends before its redraw) is not a screen: attach
 	// again instead of returning an empty view the caller would read as closed.
 	for attempt := 1; !hasVisibleLines(lines) && attempt < menuCaptureAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return MenuScreen{}, err
+		}
 		raw, err = c.attach(ctx, socket, rows, cols-1, cols, 2*time.Second)
 		if err != nil {
 			return MenuScreen{}, err
