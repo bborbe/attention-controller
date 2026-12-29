@@ -204,7 +204,7 @@ func (c *paneCarrier) submitJoined(
 		return DeliveryRetry, target.name + " got the one Enter for joined carrier lines, but " +
 			"the transcript does not show them — delivery uncertain"
 	}
-	c.forgetTypedRecord(ctx, target.key)
+	c.forgetJoined(ctx, target.key, joined)
 	return DeliveryOK, "joined carrier lines in " + target.name + " submitted with one Enter"
 }
 
@@ -280,6 +280,40 @@ func (c *paneCarrier) claimJoinedEnter(
 	}
 	c.typed[key] = typed
 	return ""
+}
+
+// forgetJoined drops the submitted text from the typed-line record.
+//
+// ⚠️ One step under the lock, the durable write included. Another id of the same
+// session can type its next line as soon as the text left the composer; that
+// newer record stays and only loses the submitted lines.
+func (c *paneCarrier) forgetJoined(ctx context.Context, key int, joined joinedLines) {
+	c.typedMu.Lock()
+	defer c.typedMu.Unlock()
+	typed, ok := c.typed[key]
+	if !ok {
+		return
+	}
+	if typed.joinEntered {
+		// Still the claimed record: nothing was typed since.
+		delete(c.typed, key)
+		if c.typedLines == nil {
+			return
+		}
+		if err := c.typedLines.ClearTypedLine(ctx, key); err != nil {
+			glog.V(2).Infof("carrier=clear-joined key=%d error=%v", key, err)
+		}
+		return
+	}
+	var earlier []typedLine
+	for _, line := range typed.earlier {
+		if !joined.contains(line.line) {
+			earlier = append(earlier, line)
+		}
+	}
+	typed.earlier = earlier
+	c.typed[key] = typed
+	c.persistTyped(ctx, key, typed)
 }
 
 // holdsUnentered reports whether the record still names every part of the joined

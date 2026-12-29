@@ -141,14 +141,6 @@ func (c *paneCarrier) storeTyped(ctx context.Context, pane int, typed typedLine)
 	return c.typedLines.RecordTypedLine(ctx, pane, typed.record())
 }
 
-// forgetTypedRecord drops the whole record of a pane.
-func (c *paneCarrier) forgetTypedRecord(ctx context.Context, pane int) {
-	c.typedMu.Lock()
-	line := c.typed[pane].line
-	c.typedMu.Unlock()
-	c.forgetTyped(ctx, pane, line)
-}
-
 // forgetTyped drops the record once that line is proven submitted, in memory
 // and in the durable store.
 func (c *paneCarrier) forgetTyped(ctx context.Context, pane int, line string) {

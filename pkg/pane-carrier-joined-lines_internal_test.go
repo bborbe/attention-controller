@@ -325,6 +325,26 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		Expect(box.enters).To(Equal(1))
 	})
 
+	// Another id of the session can type its next line as soon as the joined text
+	// left the composer, before the first delivery cleans up its record.
+	DescribeTable("keeps the record of a line typed right after the joined text landed",
+		func(next typedLine) {
+			useRoute(true)
+			join(typed(answerA, cardA), typed(gateLine, ""))
+			carrier.transcripts = &hookedTranscript{sharedTranscript: reader, onLanded: func() {
+				carrier.rememberTyped(ctx, 7, next)
+			}}
+			Expect(sendGate()).To(Equal(DeliveryOK))
+			Expect(carrier.typed[7].line).To(Equal(next.line))
+			Expect(carrier.typed[7].joinEntered).To(BeFalse())
+			Expect(carrier.typed[7].earlier).To(BeEmpty())
+			Expect(store.lines[7].Line).To(Equal(next.line))
+			Expect(store.lines[7].Earlier).To(BeEmpty())
+		},
+		Entry("another line", typed(answerB, cardB)),
+		Entry("the same gate line again", typed(gateLine, "")),
+	)
+
 	// The typed-line record alone carries the one Enter. A second mark per answer
 	// could be written for some answers and not for others.
 	DescribeTable("marks no single answer as having got an Enter", func(recordErr error, enters int) {
@@ -427,4 +447,24 @@ func (g *hookedAnswerGuard) DeliveryAnswerStillWaiting(
 		hook()
 	}
 	return g.fakeAnswerGuard.DeliveryAnswerStillWaiting(ctx, delivery)
+}
+
+// hookedTranscript runs onLanded once, when it first proves the last line of a
+// submitted text: the moment between the proof and the carrier's clean-up.
+type hookedTranscript struct {
+	*sharedTranscript
+	onLanded func()
+	proven   int
+}
+
+func (t *hookedTranscript) HoldsLine(sessionID, line string, since *int64) bool {
+	if !t.sharedTranscript.HoldsLine(sessionID, line, since) {
+		return false
+	}
+	t.proven++
+	if hook := t.onLanded; hook != nil && t.proven == 2 {
+		t.onLanded = nil
+		hook()
+	}
+	return true
 }
