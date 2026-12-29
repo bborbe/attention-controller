@@ -291,8 +291,39 @@ func (c *paneCarrier) SessionPane(
 }
 
 // AcquireTyping implements PaneLocator over the carrier's own typing turns.
+//
+// ⚠️ The turn is keyed on the newest session id of the asker's continuation
+// chain: the old id and the new id of a continued session type into the same
+// pane, so they must share one turn. A chain that could not be followed
+// unambiguously keeps the session's own id — an unclear chain never merges two
+// conversations into one turn.
 func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
-	return c.typing.tryAcquire(sessionID)
+	return c.typing.tryAcquire(c.typingKey(sessionID))
+}
+
+// typingKey is the session id the per-session typing turn is keyed on: the
+// newest id of the asker's continuation chain on a clear chain, the session's
+// own id otherwise.
+func (c *paneCarrier) typingKey(sessionID string) string {
+	key, _ := c.continuationLockKey(sessionID)
+	return key
+}
+
+// continuationLockKey resolves the session id the typing turn and the parked
+// redirect share: the newest id of the session's continuation chain on a clear
+// chain, the session's own id otherwise. clear is false when the chain could
+// not be followed unambiguously — the parked redirect then refuses, and the
+// typing turn keeps the session's own id, so nothing is typed.
+func (c *paneCarrier) continuationLockKey(sessionID string) (key string, clear bool) {
+	reader, ok := c.transcripts.(continuationChainReader)
+	if !ok {
+		return sessionID, false
+	}
+	chain := reader.ContinuationChain(sessionID)
+	if !chain.Clear || len(chain.Segments) == 0 {
+		return sessionID, false
+	}
+	return chain.Segments[len(chain.Segments)-1].SessionID, true
 }
 
 // PaneCarrierAndLocator is what NewPaneCarrier returns: the prose carrier plus
@@ -474,8 +505,10 @@ func (c *paneCarrier) TypeIntoPane(
 	bare bool,
 ) (DeliveryVerdict, string) {
 	// ⚠️ Taken before anything reads or changes the delivery: a busy session
-	// leaves the caller's entry exactly as it was.
-	release, ok := c.typing.tryAcquire(delivery.SessionID)
+	// leaves the caller's entry exactly as it was. The turn is keyed on the
+	// newest id of the asker's continuation chain, so the old id and the new id
+	// of a continued session share it.
+	release, ok := c.AcquireTyping(delivery.SessionID)
 	if !ok {
 		glog.V(2).Infof(
 			"carrier=type-into-pane item=%s session=%s verdict=%s",
@@ -547,6 +580,7 @@ func (c *paneCarrier) typeIntoPane(
 		return verdict, why
 	}
 	line := c.renderLine(delivery, text, bare)
+	c.restoreTypedMarker(delivery, pane, line)
 	// ⚠️ The composer already holds this delivery's line: SUBMIT it, never retype.
 	//
 	// Two provenances are accepted:
@@ -565,16 +599,8 @@ func (c *paneCarrier) typeIntoPane(
 		return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 	}
 	obs := c.writer.ObserveComposer(ctx, pane)
-	// ⚠️ The composer holds a line an EARLIER delivery typed and never submitted.
-	// Submit it first. Refusing it as foreign text blocked the pane for every
-	// later send until a human pressed Enter (2026-12-08, pane 3: one stranded
-	// wake line, 201 refusals).
-	if stranded, ok := c.strandedLine(pane, delivery.SessionID, line, obs); ok {
-		if verdict, why := c.submitStranded(ctx, pane, stranded, obs); verdict != DeliveryOK {
-			return DeliveryRetry, "earlier carrier line in pane " + strconv.Itoa(pane) +
-				" not submitted (" + why + ")"
-		}
-		obs = c.writer.ObserveComposer(ctx, pane)
+	if obs, verdict, why = c.paneRecoverEarlier(ctx, delivery, pane, line, obs); verdict != "" {
+		return verdict, why
 	}
 	if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs, line) {
 		byMarker := delivery.PendingLine == line
@@ -881,15 +907,14 @@ func (c *paneCarrier) send(
 	// whether Enter was sent if the process dies, so the keystroke is not sent.
 	// Nothing was typed, so the in-process marker is cleared and the next attempt
 	// may type the line cleanly.
-	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+	if err := c.recordBeforeTyping(ctx, pane, typedLine{
+		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
+	}); err != nil {
 		delivery.clearPending()
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 			" submit intent could not be recorded — no keystroke sent"
 	}
-	c.rememberTyped(ctx, pane, typedLine{
-		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
-		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
-	})
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
 		// WezTerm, and a later retype would then deliver a second copy.
@@ -920,7 +945,8 @@ func (c *paneCarrier) send(
 // transcript is checked from the recorded offset, and when it does not hold the
 // line the carrier reports "delivery uncertain" instead of typing a second copy.
 func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
-	if c.intents == nil || delivery.PendingLine != "" || delivery.IgnoreSubmitIntent {
+	if c.intents == nil || delivery.StoreItemID == "" || delivery.PendingLine != "" ||
+		delivery.IgnoreSubmitIntent {
 		return
 	}
 	intent, err := c.intents.SubmitIntent(ctx, ItemID(delivery.StoreItemID))
@@ -981,12 +1007,16 @@ func (c *paneCarrier) recordSubmitIntent(
 // ⚠️ Fail closed: when the store cannot record the Enter, the caller sends no
 // Enter — a keystroke without a durable record loses the evidence of whether an
 // Enter was sent if the process dies. A nil store is tolerated for tests only.
+//
+// A line without a card has no intent to mark. Its typed-line record was stored
+// before the typing (recordBeforeTyping), and the transcript or the composer
+// decides whether it landed.
 func (c *paneCarrier) recordSubmitIntentEnter(
 	ctx context.Context,
 	delivery *PaneDelivery,
 	line string,
 ) error {
-	if c.intents == nil {
+	if c.intents == nil || delivery.StoreItemID == "" {
 		return nil
 	}
 	if err := c.intents.RecordSubmitIntentEnter(
@@ -1002,7 +1032,7 @@ func (c *paneCarrier) recordSubmitIntentEnter(
 
 // clearSubmitIntent drops the durable intent once the delivery is confirmed.
 func (c *paneCarrier) clearSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
-	if c.intents == nil {
+	if c.intents == nil || delivery.StoreItemID == "" {
 		return
 	}
 	if err := c.intents.ClearSubmitIntent(ctx, ItemID(delivery.StoreItemID)); err != nil {
@@ -1010,6 +1040,29 @@ func (c *paneCarrier) clearSubmitIntent(ctx context.Context, delivery *PaneDeliv
 			"carrier=clear-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
 	}
+}
+
+// guardRefusalSuffix ends the reason of an answer-guard refusal.
+//
+// ⚠️ "no Enter sent" is a safe-non-delivery marker, so it may stand only while no
+// Enter was ever sent for the line. After an earlier Enter the reason says so,
+// but not "delivery uncertain": the guard also refuses because the card holds a
+// NEWER answer, and that one must not be recorded as possibly sent.
+func guardRefusalSuffix(delivery *PaneDelivery) string {
+	if delivery.PendingEnterSent {
+		return "an earlier Enter was already sent"
+	}
+	return "no Enter sent"
+}
+
+// unrecordedEnterSuffix ends the reason of an Enter that could not be recorded.
+// The card still waits for this answer, so after an earlier Enter the delivery is
+// uncertain.
+func unrecordedEnterSuffix(delivery *PaneDelivery) string {
+	if delivery.PendingEnterSent {
+		return "an earlier Enter was already sent, delivery uncertain"
+	}
+	return "no Enter sent"
 }
 
 // submitComposerRefusal decides whether the observed composer allows an Enter
@@ -1099,11 +1152,11 @@ func (c *paneCarrier) submit(
 		// apply.
 		if !c.submitAnswerStillWaiting(ctx, delivery, bare) {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
-				" answer no longer waits for delivery — no Enter sent"
+				" answer no longer waits for delivery — " + guardRefusalSuffix(delivery)
 		}
 		if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
-				" submit intent could not be recorded — no Enter sent"
+				" submit intent could not be recorded — " + unrecordedEnterSuffix(delivery)
 		}
 		delivery.PendingEnterSent = true
 		delivery.PendingEnterCount++
@@ -1239,6 +1292,9 @@ func (c *paneCarrier) resolveDeliveryPane(
 		return DeliveryRetry, 0, "terminal lookup failed for session " +
 			shortID(delivery.SessionID) + " — retrying"
 	case SessionTTYNoTerminal:
+		if verdict, pane, why, ok := c.parkedDeliveryPane(ctx, delivery); ok {
+			return verdict, pane, why
+		}
 		return c.noPaneVerdict(ctx, delivery.SessionID, delivery.AnswerMechanism,
 			"session "+shortID(delivery.SessionID)+" has no live process with a tty")
 	}
@@ -1260,10 +1316,99 @@ func (c *paneCarrier) resolveDeliveryPane(
 		if isTransientPaneReason(reason) {
 			return DeliveryRetry, 0, reason
 		}
+		if verdict, pane, why, ok := c.parkedDeliveryPane(ctx, delivery); ok {
+			return verdict, pane, why
+		}
 		return DeliveryRefuse, 0, reason
 	}
 	delivery.Pane = pane
 	return DeliveryOK, pane, reason
+}
+
+// parkedSessionFor returns the interactive session parked on sessionID when
+// the registry and the transcript both prove it: the writer's lookup proves
+// exactly one record naming parkedJobId == sessionID, an alive process and a
+// matching start time; the parked session's transcript ends with a
+// `continued-in` to sessionID and has no later events.
+func (c *paneCarrier) parkedSessionFor(
+	ctx context.Context,
+	sessionID string,
+) (string, ParkedSessionState) {
+	lookup, ok := c.writer.(ParkedSessionLookup)
+	if !ok {
+		return "", ParkedSessionNotFound
+	}
+	entry, state := lookup.ParkedSessionFor(ctx, sessionID)
+	if state != ParkedSessionFound {
+		return "", state
+	}
+	if entry.SessionID == "" {
+		return "", ParkedSessionNotFound
+	}
+	// ⚠️ The chain must be clear and end at this session — the same resolution
+	// the typing turn uses (continuationLockKey). Otherwise the parked redirect
+	// and the typing turn could disagree on an unclear chain, and two
+	// deliveries could type at once.
+	key, clear := c.continuationLockKey(entry.SessionID)
+	if !clear || key != sessionID {
+		return "", ParkedSessionNotFound
+	}
+	endReader, ok := c.transcripts.(continuationEndReader)
+	if !ok || !endReader.ContinuationEndsAt(entry.SessionID, sessionID) {
+		return "", ParkedSessionNotFound
+	}
+	return entry.SessionID, ParkedSessionFound
+}
+
+// parkedDeliveryPane resolves a continued session's delivery target when its
+// own tty has no pane: the pane of the interactive session parked on it — the
+// only terminal that reaches the continued session.
+//
+// ⚠️ The turn state is read from the LIVE session's transcript (delivery
+// SessionID), never the parked session's frozen one: a mid-turn live session
+// is not typed into even when the old pane looks idle.
+func (c *paneCarrier) parkedDeliveryPane(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) (DeliveryVerdict, int, string, bool) {
+	parked, state := c.parkedSessionFor(ctx, delivery.SessionID)
+	if state == ParkedSessionLookupFailed {
+		return DeliveryRetry, 0,
+			"parked-session lookup failed for session " + shortID(delivery.SessionID) + " — retrying", true
+	}
+	if state != ParkedSessionFound {
+		return "", 0, "", false
+	}
+	if !c.transcripts.AtPrompt(delivery.SessionID) {
+		return DeliveryRetry, 0,
+			"session " + shortID(delivery.SessionID) +
+				" is mid-turn (the live transcript has no turn end after its last activity) — no keystroke sent", true
+	}
+	want, ttyState := c.lookupSessionTTY(ctx, parked)
+	switch ttyState {
+	case SessionTTYLookupFailed:
+		// ⚠️ A failed lookup is a failed READ, not a tty-less session: retry on
+		// the next cycle instead of refusing the answer.
+		return DeliveryRetry, 0,
+			"terminal lookup failed for session " + shortID(parked) + " — retrying", true
+	case SessionTTYNoTerminal:
+		return "", 0, "", false
+	}
+	if want == "" {
+		return "", 0, "", false
+	}
+	if res := c.writer.SessionPane(ctx, parked); res.Found {
+		delivery.Pane = res.PaneID
+		return DeliveryOK, res.PaneID, "resolved pane " + strconv.Itoa(res.PaneID) +
+			" for session " + shortID(delivery.SessionID) + " via the parked session " +
+			shortID(parked), true
+	}
+	pane, found, reason := c.paneForSession(ctx, parked, want)
+	if !found {
+		return "", 0, "", false
+	}
+	delivery.Pane = pane
+	return DeliveryOK, pane, reason, true
 }
 
 // lookupSessionTTY returns the session's tty and lookup state, retrying a

@@ -42,6 +42,11 @@ type PaneTypedLine struct {
 	EntersSent int `json:"enters_sent,omitempty"`
 	// LastEnterAt is when the last Enter was sent for the recorded line.
 	LastEnterAt *libtime.DateTime `json:"last_enter_at,omitempty"`
+	// Earlier holds the lines typed into the pane before this one and not proven
+	// submitted, newest first, so lines joined in one composer stay recognisable.
+	Earlier []PaneTypedLine `json:"earlier,omitempty"`
+	// JoinEntered reports that the one Enter for the joined lines was sent.
+	JoinEntered bool `json:"join_entered,omitempty"`
 }
 
 // PaneTypedLineStore persists the per-pane typed line so a restart can restore
