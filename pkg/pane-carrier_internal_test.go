@@ -872,6 +872,39 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[0].text).To(Equal("\r"))
 		})
 
+		// The pane route applies the answer guard to a non-bare delivery too: a
+		// card whose answer no longer waits gets no Enter.
+		It("sends no Enter when the pane answer no longer waits for delivery", func() {
+			writer.swallowEnter = false
+			carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: false})
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+			Expect(writer.sent).To(HaveLen(1), "the typed line only; no Enter")
+			Expect(writer.sent[0].text).NotTo(Equal("\r"))
+		})
+
+		// A stranded pre-change answer (typed record names the card, AnswerID
+		// empty) is tied by its answered-at stamp on the pane route too.
+		It("submits a stranded pre-change answer tied by its answered-at stamp", func() {
+			writer.swallowEnter = false
+			oldLine := "Operator answer, via attention board: allow [" + storeID +
+				" @ 2026-12-28T21:00:00Z]"
+			carrier.rememberTyped(ctx, 7, typedLine{
+				sessionID: sessionID, line: oldLine, at: 50, hasAt: true,
+				storeItemID: storeID, answerID: "",
+			})
+			carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true, requireTie: true})
+			delivery.AnswerID = AnswerID("answer-1")
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = oldLine
+			writer.composerRows = map[int][]string{7: {"", oldLine}}
+			writer.onEnter = func() { transcript.holdsAny[sessionID] = true }
+			verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(writer.sent[0].text).To(Equal("\r"), "the stranded line is submitted first")
+		})
+
 		// A failed Enter record fails closed: the line is typed, but no Enter is sent.
 		It("sends no Enter when the Enter record cannot be written", func() {
 			writer.swallowEnter = false

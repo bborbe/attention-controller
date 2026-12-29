@@ -278,9 +278,16 @@ func (c *paneCarrier) submitStranded(
 	typed typedLine,
 	obs ComposerObservation,
 ) (DeliveryVerdict, string) {
+	markerID, markerStamp := cardFromRenderedLine(typed.line)
 	storeItemID, answerStamp := typed.storeItemID, ""
 	if storeItemID == "" {
-		storeItemID, answerStamp = cardFromRenderedLine(typed.line)
+		storeItemID = markerID
+	}
+	// ⚠️ A pre-change answer has an empty AnswerID even when its typed record
+	// carries the card id; the line's answered-at stamp is what ties it to the
+	// card's current answer — never drop it.
+	if typed.answerID == "" {
+		answerStamp = markerStamp
 	}
 	if storeItemID == "" && !typed.bare {
 		// ⚠️ Answer text we cannot tie to a card is never Entered: drop our claim
