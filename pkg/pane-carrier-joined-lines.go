@@ -194,9 +194,8 @@ func (c *paneCarrier) submitJoined(
 	if verdict, why := target.verify(); verdict != "" {
 		return verdict, why
 	}
-	if !c.recordJoinedEnter(ctx, target.key, deliveries) {
-		return DeliveryRetry, target.name + " composer holds joined carrier lines, the Enter " +
-			"could not be recorded — no Enter sent"
+	if refusal := c.claimJoinedEnter(ctx, target.key, joined, deliveries); refusal != "" {
+		return DeliveryRetry, target.name + " composer holds joined carrier lines, " + refusal
 	}
 	if err := target.enter(); err != nil {
 		glog.V(2).Infof("carrier=joined-enter target=%q error=%v", target.name, err)
@@ -249,31 +248,73 @@ func (c *paneCarrier) joinedDeliveries(joined joinedLines) ([]*PaneDelivery, str
 	return deliveries, ""
 }
 
-// recordJoinedEnter marks the Enter as sent before it is sent, on every answer's
-// submit intent and on the typed-line record. It reports false when one of the
-// marks could not be stored: then no Enter may be sent.
-func (c *paneCarrier) recordJoinedEnter(
+// claimJoinedEnter takes the one Enter for the joined text and records it as sent
+// before it is sent: on every answer's submit intent and on the typed-line record.
+// It returns why no Enter may be sent, or "" when the caller may send it.
+//
+// ⚠️ The check and the mark are one step under the lock. Two session ids of one
+// continued session hold separate typing turns, so two deliveries can both have
+// seen an Enter that was not sent yet.
+func (c *paneCarrier) claimJoinedEnter(
 	ctx context.Context,
 	key int,
+	joined joinedLines,
 	deliveries []*PaneDelivery,
-) bool {
+) string {
+	const (
+		unrecorded = "the Enter could not be recorded — no Enter sent"
+		// Not "no Enter sent": the other delivery sent it, and these lines may
+		// have landed with it.
+		taken = "another delivery took their one Enter — waiting for the transcript"
+	)
+	if !c.joinedEnterFree(key, joined) {
+		return taken
+	}
 	for _, delivery := range deliveries {
 		if delivery.StoreItemID == "" {
 			continue
 		}
 		if err := c.recordSubmitIntentEnter(ctx, delivery, delivery.PendingLine); err != nil {
-			return false
+			return unrecorded
 		}
 	}
 	c.typedMu.Lock()
 	defer c.typedMu.Unlock()
 	typed := c.typed[key]
+	if !typed.holdsUnentered(joined) {
+		return taken
+	}
 	typed.joinEntered = true
 	if err := c.storeTyped(ctx, key, typed); err != nil {
 		glog.V(2).Infof("carrier=record-joined-enter key=%d error=%v", key, err)
-		return false
+		return unrecorded
 	}
 	c.typed[key] = typed
+	return ""
+}
+
+func (c *paneCarrier) joinedEnterFree(key int, joined joinedLines) bool {
+	c.typedMu.Lock()
+	defer c.typedMu.Unlock()
+	return c.typed[key].holdsUnentered(joined)
+}
+
+// holdsUnentered reports whether the record still names every part of the joined
+// text and its Enter was not sent. A record without the parts means another
+// delivery submitted the text in the meantime.
+func (t typedLine) holdsUnentered(joined joinedLines) bool {
+	if t.joinEntered {
+		return false
+	}
+	known := map[string]struct{}{t.line: {}}
+	for _, earlier := range t.earlier {
+		known[earlier.line] = struct{}{}
+	}
+	for _, part := range joined.parts {
+		if _, ok := known[part.line]; !ok {
+			return false
+		}
+	}
 	return true
 }
 

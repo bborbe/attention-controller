@@ -272,6 +272,47 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		Entry("dtach, after a restart", false, true),
 	)
 
+	// The two ids of a continued session hold separate typing turns, so both can
+	// reach the same pane at once.
+	DescribeTable("gets one Enter when two ids of one session recover it at the same time",
+		func(swallow bool) {
+			const otherID = "99999999-aaaa-bbbb-cccc-dddddddddddd"
+			base.sessionTTY[otherID] = tty
+			base.entries[otherID] = SessionEntry{
+				SessionID: otherID, PID: 4243, Entrypoint: "cli", CWD: "/tmp/ws",
+			}
+			reader.offsets[otherID] = 100
+			reader.boxes[otherID] = box
+			useRoute(true)
+			box.swallowEnter = swallow
+			join(typed(answerA, cardA), typed(gateLine, ""))
+			var during DeliveryVerdict
+			carrier.SetAnswerGuard(&hookedAnswerGuard{fakeAnswerGuard: guard, onFirst: func() {
+				during, _ = carrier.TypeIntoPane(
+					ctx, &PaneDelivery{SessionID: otherID}, gateLine, true,
+				)
+			}})
+
+			verdict, reason := carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: sessionID, StoreItemID: cardA}, "allow", false,
+			)
+
+			Expect(box.enters).To(Equal(1))
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).NotTo(ContainSubstring("no Enter sent"))
+			if swallow {
+				Expect(during).To(Equal(DeliveryRetry))
+				return
+			}
+			Expect(during).To(Equal(DeliveryOK))
+			Expect(sendAnswer(cardA, "allow")).To(Equal(DeliveryOK))
+			Expect(box.enters).To(Equal(1))
+			Expect(box.submitted()).To(Equal([]string{answerA + gateLine}))
+		},
+		Entry("the other Enter submits the text", false),
+		Entry("the other Enter is swallowed", true),
+	)
+
 	It("gets no Enter when the Enter could not be recorded first", func() {
 		useRoute(true)
 		join(typed(answerA, cardA), typed(gateLine, ""))
@@ -331,3 +372,21 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		Expect(carrier.ComposerHoldsJoinedLine(ctx, delivery, obs, answerA)).To(BeFalse())
 	})
 })
+
+// hookedAnswerGuard runs onFirst inside its first call: the moment between the
+// carrier's checks and its Enter.
+type hookedAnswerGuard struct {
+	*fakeAnswerGuard
+	onFirst func()
+}
+
+func (g *hookedAnswerGuard) DeliveryAnswerStillWaiting(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) bool {
+	if hook := g.onFirst; hook != nil {
+		g.onFirst = nil
+		hook()
+	}
+	return g.fakeAnswerGuard.DeliveryAnswerStillWaiting(ctx, delivery)
+}
