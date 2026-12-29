@@ -144,6 +144,10 @@ type menuProgress struct {
 type MenuQuestion struct {
 	// Tab is the question's tab label, or "" on a single-question menu.
 	Tab string
+	// Payload is the question text the menu draws above the options. It is the
+	// per-question text on a multi-question menu, where the item's own Payload
+	// joins every question and cannot be compared with the tab's screen.
+	Payload string
 	// Labels are the option labels in the order the menu renders them.
 	Labels []string
 	// Multi reports whether each pick toggles a box rather than selecting and
@@ -193,8 +197,9 @@ func MenuQuestionsOf(ctx context.Context, item Item) ([]MenuQuestion, bool) {
 	}
 	if len(item.Options) > 0 && item.AskTool == AskUserQuestionTool {
 		return []MenuQuestion{{
-			Labels: optionLabels(item.Options),
-			Multi:  item.AnswerCardinality == MultipleAnswerCardinality,
+			Payload: string(item.Payload),
+			Labels:  optionLabels(item.Options),
+			Multi:   item.AnswerCardinality == MultipleAnswerCardinality,
 		}}, true
 	}
 	return nil, false
@@ -205,9 +210,10 @@ func questionsToMenu(questions Questions) []MenuQuestion {
 	menu := make([]MenuQuestion, 0, len(questions))
 	for _, question := range questions {
 		menu = append(menu, MenuQuestion{
-			Tab:    question.Tab,
-			Labels: optionLabels(question.Options),
-			Multi:  question.Cardinality == MultipleAnswerCardinality,
+			Tab:     question.Tab,
+			Payload: string(question.Payload),
+			Labels:  optionLabels(question.Options),
+			Multi:   question.Cardinality == MultipleAnswerCardinality,
 		})
 	}
 	return menu

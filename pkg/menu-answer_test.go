@@ -762,6 +762,49 @@ var _ = Describe("menu answer job attached dtach socket route", func() {
 		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
+
+	It("records a refused multi-question socket delivery as failed with its reason", func() {
+		const refusal = `menu shows question "Pick a color?", card has "Pick a size?"`
+		locator := &fakeLocator{
+			verdict:             pkg.DeliveryRefuse,
+			reason:              "no pane on /dev/ttys061 for session 11111111-2222-3333-4444-555555555555",
+			dtachFallbackSocket: "/tmp/cc-test.sock",
+			dtachFallbackFound:  true,
+		}
+		socket := &fakeSocketDeliverer{
+			handled: true,
+			verdict: pkg.DeliveryRefuse,
+			reason:  refusal,
+		}
+		job, store := newJob(locator, socket)
+		item := answeredMenuItem("item-1", pkg.Questions{
+			{
+				Tab:     "Color",
+				Payload: "Pick a color?",
+				Options: pkg.AnswerOptions{{Label: "red"}, {Label: "green"}},
+			},
+			{
+				Tab:     "Size",
+				Payload: "Pick a size?",
+				Options: pkg.AnswerOptions{{Label: "small"}, {Label: "large"}},
+			},
+		})
+		item.Payload = "Pick a color?\nPick a size?"
+		item.Answers = pkg.Answers{
+			{Question: "Color", Answer: pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "green"}},
+			{Question: "Size", Answer: pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "large"}},
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(socket.calls).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, itemID, _, outcome, storedReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(itemID).To(Equal(pkg.ItemID("item-1")))
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(storedReason).To(ContainSubstring(refusal))
+		Expect(storedReason).To(ContainSubstring("answer it in the pane"))
+	})
 })
 
 var _ = Describe("menu answer job and permission cards", func() {

@@ -45,6 +45,9 @@ type MenuScreen struct {
 	Open bool
 	// Header is the "Ask · <header>" line, when present.
 	Header string
+	// TabStrip is the multi-question menu's tab strip line above the question
+	// (e.g. "← ☐ Tab A ☐ Tab B ✔ Submit →"), when present.
+	TabStrip string
 	// Question is the question text drawn above the options.
 	Question string
 	// Options are the option rows in render order.
@@ -91,7 +94,7 @@ func ParseMenuScreen(lines []string) MenuScreen {
 	screen.Cursor = cursor
 	screen.OnSubmit = onSubmit
 	screen.Open = true
-	screen.Question, screen.Header = menuHeading(lines, topLine)
+	screen.Question, screen.Header, screen.TabStrip = menuHeading(lines, topLine)
 	return screen
 }
 
@@ -143,10 +146,11 @@ func parseMenuRows(lines []string, start, footer int) ([]MenuOption, int, int, b
 	return options, topLine, cursor, onSubmit
 }
 
-// menuHeading reads the question and "Ask · <header>" lines above the topmost
-// option row.
-func menuHeading(lines []string, topLine int) (string, string) {
-	question, header := "", ""
+// menuHeading reads the question, the "Ask · <header>" line and the tab strip
+// above the topmost option row. The line directly above the question is the
+// header on a single-question menu and the tab strip on a multi-question menu.
+func menuHeading(lines []string, topLine int) (string, string, string) {
+	question, header, tabStrip := "", "", ""
 	questionLine := -1
 	for i := topLine - 1; i >= 0; i-- {
 		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
@@ -159,11 +163,13 @@ func menuHeading(lines []string, topLine int) (string, string) {
 		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
 			if strings.HasPrefix(trimmed, "Ask") {
 				header = trimmed
+			} else {
+				tabStrip = trimmed
 			}
 			break
 		}
 	}
-	return question, header
+	return question, header, tabStrip
 }
 
 // ComposerText returns the text on the screen's last prompt line, or "".
@@ -420,6 +426,7 @@ type menuSocketSessions interface {
 type menuSocketDeliverer struct {
 	writer   menuSocketSessions
 	capturer MenuCapturer
+	matcher  QuestionScreenMatcher
 	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
 	send     func(ctx context.Context, socket, text string) error
 	pause    time.Duration
@@ -440,6 +447,12 @@ type menuInFlight struct {
 	sentSingle  bool
 	sentToggles bool
 	sentEnter   bool
+	// sentSubmit reports the multi-question review screen's submit key (a row
+	// digit or Enter) was already sent, so a retry never submits twice.
+	sentSubmit bool
+	// multiQuestion is the multi-question tab index whose toggles were sent, so
+	// only that tab accepts ticks from an earlier attempt.
+	multiQuestion int
 	// sentText is the printable text the attempts sent for this card (digits
 	// only), used to recognise and clean a stray left in the composer.
 	sentText string
@@ -505,6 +518,7 @@ func NewMenuSocketDeliverer(writer PaneTextWriter, stateDir string) MenuSocketDe
 	return &menuSocketDeliverer{
 		writer:   writer,
 		capturer: newWinchCapturer(),
+		matcher:  NewQuestionScreenMatcher(),
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
@@ -577,8 +591,11 @@ func (d *menuSocketDeliverer) Deliver(
 	if !dtach || !attached {
 		return false, DeliveryRetry, "not a dtach-attached session"
 	}
-	if len(questions) != 1 {
-		return true, DeliveryRefuse, "multi-question menu is not supported on the socket route"
+	if len(questions) == 0 {
+		return true, DeliveryRefuse, "menu card carries no questions"
+	}
+	if len(questions) > 1 {
+		return d.deliverQuestionsRoute(ctx, item, questions, sessionID, socket, itemID)
 	}
 	question := questions[0]
 	if !d.beginAttempt(sessionID) {
@@ -688,6 +705,12 @@ func menuWantedLabels(item Item, question MenuQuestion) ([]string, string) {
 	} else if len(item.Answers) > 0 {
 		answer = &item.Answers[0].Answer
 	}
+	return answerWantedLabels(question, answer)
+}
+
+// answerWantedLabels resolves one question's answer into the menu's own option
+// labels, refusing anything the socket route cannot key.
+func answerWantedLabels(question MenuQuestion, answer *Answer) ([]string, string) {
 	if answer == nil {
 		return nil, "card carries no answer"
 	}
@@ -798,7 +821,9 @@ func verifyMenuOptions(screen MenuScreen, question MenuQuestion) string {
 // option. When allowProgress is set, ticks that are all wanted options are this
 // route's own earlier toggles: a subset is accepted while the cursor is still on
 // the first option, and the full wanted set accepts any cursor position because
-// the route itself has begun moving to Submit.
+// every wanted box is already ticked and the route's next key (the Submit move
+// on the single-question route, Tab on the multi-question route) leaves the
+// question.
 func verifyMenuUntouched(
 	screen MenuScreen,
 	question MenuQuestion,
@@ -845,15 +870,22 @@ func allWantedTicked(screen MenuScreen, question MenuQuestion, wanted []string) 
 	return true
 }
 
-// verifyMenuFooter checks the menu footer is the expected one, ignoring case.
+// verifyMenuFooter checks the menu footer is the expected one, ignoring case:
+// the navigation hint, the select/confirm hint of the question's cardinality,
+// and the cancel hint.
 func verifyMenuFooter(screen MenuScreen, question MenuQuestion) string {
 	footer := strings.ToLower(screen.Footer)
-	if !strings.Contains(footer, "to navigate") {
+	if !strings.Contains(footer, "to navigate") || !strings.Contains(footer, "esc to cancel") {
 		return "menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
-	if question.Multi && !strings.Contains(footer, "space to toggle") &&
-		!strings.Contains(footer, "to confirm") {
-		return "multi-select menu footer is unexpected: " + strconv.Quote(screen.Footer)
+	if question.Multi {
+		if !strings.Contains(footer, "space to toggle") && !strings.Contains(footer, "to confirm") {
+			return "multi-select menu footer is unexpected: " + strconv.Quote(screen.Footer)
+		}
+		return ""
+	}
+	if !strings.Contains(footer, "enter to select") {
+		return "menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
 	return ""
 }
@@ -987,6 +1019,10 @@ func missingToggleDigits(
 		digit, ok := digitFor(screen, question, label)
 		if !ok {
 			return nil, "menu row for " + strconv.Quote(label) + " not found"
+		}
+		if digit < 1 || digit > 9 {
+			return nil, "menu row for " + strconv.Quote(label) + " has digit " +
+				strconv.Itoa(digit) + " outside 1-9; nothing sent"
 		}
 		if menuRowTicked(screen, question, label) {
 			continue
