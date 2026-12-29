@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
@@ -39,6 +42,9 @@ type sweepGateSnapshotTask struct {
 	Stuck        bool   `json:"stuck"`
 	ProgressHash string `json:"progress_hash"`
 	Met          string `json:"met"`
+	// Deferred is sweepGateIsDeferred(now, defer_date) at the tick's instant. A
+	// row crossing from deferred to due is the `defer due` actionable transition.
+	Deferred bool `json:"deferred"`
 }
 
 // sweepGateSnapshot is the per-tick record the next tick diffs against.
@@ -122,7 +128,86 @@ func sweepGateRowEvents(name string, p, c sweepGateSnapshotTask) []string {
 	if sweepGateWorkerGone(p, c) {
 		events = append(events, "worker gone: "+name)
 	}
+	// The sixth transition: a row whose defer_date came due. Without it the
+	// deferred bit moves the digest and the tick lands progress-only, so a
+	// gate-only manager never wakes for a due defer_date.
+	if p.Deferred && !c.Deferred {
+		events = append(events, "defer due: "+name)
+	}
 	return events
+}
+
+// sweepGateIsDeferred reports whether a raw `defer_date` value is still ahead of
+// now — the same rule as claude-supervisor's sweepgate.IsDeferred: a bare date
+// or a UTC-midnight datetime is a calendar date compared to today's LOCAL date;
+// any other RFC 3339 instant (or offset-less wall-clock datetime) is an instant
+// compared to now. Empty or unparseable is not deferred.
+func sweepGateIsDeferred(now time.Time, raw string) bool {
+	trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(raw), `'"`))
+	if trimmed == "" {
+		return false
+	}
+	if instant, ok := sweepGateParseDeferInstant(trimmed); ok {
+		return instant.After(now)
+	}
+	year, month, date, ok := sweepGateParseDeferDate(trimmed)
+	if !ok {
+		return false
+	}
+	todayYear, todayMonth, todayDate := now.Local().Date()
+	if year != todayYear {
+		return year > todayYear
+	}
+	if month != todayMonth {
+		return month > todayMonth
+	}
+	return date > todayDate
+}
+
+var (
+	sweepGateDeferDateRe = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})`)
+	sweepGateDeferDayRe  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[T ]00:00(?::00(?:\.0+)?)?Z)?$`)
+	sweepGateDeferLocalLayouts = []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"}
+)
+
+// sweepGateParseDeferInstant returns the instant a TIMED defer_date names. It is
+// false for the two day-granular shapes (bare date, UTC midnight), which are
+// calendar dates and never instants.
+func sweepGateParseDeferInstant(raw string) (time.Time, bool) {
+	if sweepGateDeferDayRe.MatchString(raw) {
+		return time.Time{}, false
+	}
+	if instant, err := time.Parse(time.RFC3339, raw); err == nil {
+		return instant, true
+	}
+	for _, layout := range sweepGateDeferLocalLayouts {
+		if instant, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
+			return instant, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// sweepGateParseDeferDate parses the date prefix of either stored defer_date
+// shape and returns its calendar parts.
+func sweepGateParseDeferDate(raw string) (int, time.Month, int, bool) {
+	match := sweepGateDeferDateRe.FindStringSubmatch(raw)
+	if match == nil {
+		return 0, 0, 0, false
+	}
+	year, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	month, err := strconv.Atoi(match[2])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	date, err := strconv.Atoi(match[3])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	return year, time.Month(month), date, true
 }
 
 // sweepGateWorkerGone is the fifth transition: a session that was live or parked
@@ -397,6 +482,7 @@ func (c *SweepGateGoClassifier) currentState(
 			Stuck:        task.Stuck,
 			ProgressHash: task.ProgressHash,
 			Met:          task.Met,
+			Deferred:     sweepGateIsDeferred(instant, task.DeferDate),
 		}
 	}
 	return out, nil

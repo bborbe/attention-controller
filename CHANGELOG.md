@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the sweep gate classifier emits `defer due` when a task's `defer_date` comes due.** `pkg/sweep-gate-classify.go` `sweepGateSnapshotTask` gains `Deferred` (from `sweepGateIsDeferred(now, task.DeferDate)` — the same date/instant rule as claude-supervisor's `sweepgate.IsDeferred`), `sweepGateRowEvents` appends `defer due: <name>` on a deferred→due crossing, and `SweepGateTask.DeferDate` is read from vault-api's `defer_date_raw` (`pkg/vaultapi/client.go` `TaskItem.DeferDateRaw`, `pkg/sweep-gate-resolve.go`). Tests: `pkg/sweep-gate-classify_internal_test.go` (`defer due` event; `sweepGateIsDeferred` date/instant/empty cases). Task: 950a0c7c-252e-4ed2-8dcf-39433b873f35
+
 ## v0.187.4
 
 - fix: **a risk-class approve card starts at the operator instead of climbing the manager tiers, because `claude-supervisor`'s gate-answer-check refuses every `risk: risk` approve card to every manager whatever the target.** `approveCardTarget` (`pkg/attention-store-new-item.go`) now reads the card's stored `risk` after the operator-word and script-file rules and returns the operator target with the new routing reason `approve-risk-class` (`pkg/attention-routing-reason.go`). The approve-run helper stamps every card it posts with `risk: risk`, so a manager-targeted card could never be answered and reached the operator only after the goal → topic → fleet climb (measured 2026-12-28: a `brew upgrade --cask attention-controller` approve card was stored at the producer's goal manager while `claude-wrapper gate-answer-check` returned `escalate`, "risk-class card — left for the operator, whatever the target"). Docs: `docs/operator-tier.md` § How an `approve` card is tiered. Task: 9ad64922-553d-486b-ab21-64e89333b88b
