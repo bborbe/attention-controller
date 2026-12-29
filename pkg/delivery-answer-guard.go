@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"time"
 )
 
 // DeliveryAnswerStillWaiting re-reads the card directly before a keystroke so an
@@ -40,7 +41,15 @@ func (j *attentionWatcherJob) DeliveryAnswerStillWaiting(
 	if item.AnsweredAt == nil {
 		return false
 	}
-	if delivery.AnswerID != "" && item.AnswerID != delivery.AnswerID {
+	// ⚠️ The generation comparison is exact even when the delivery's id is empty:
+	// a delivery built for a pre-change answer (no answer id) must not pass once
+	// the card carries a newer answer generation. A differing answered-at stamp
+	// catches a re-answer whose generation id is still empty.
+	if item.AnswerID != delivery.AnswerID {
+		return false
+	}
+	if delivery.AnswerStamp != "" && item.AnsweredAt != nil &&
+		item.AnsweredAt.Time().UTC().Format(time.RFC3339) != delivery.AnswerStamp {
 		return false
 	}
 	if item.AnswerDelivery == DeliveredAnswerDelivery ||

@@ -54,8 +54,10 @@ func (a *attentionStore) RecordSubmitIntentEnter(
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		intent, err := a.submitIntents.Get(ctx, tx, itemID.String())
 		if err != nil {
+			// ⚠️ Return the raw error: the outer Wrap names the operation, and
+			// wrapping inside the closure too would double-wrap it.
 			if !isNotFound(err) {
-				return errors.Wrap(ctx, err, "get submit intent failed")
+				return err
 			}
 			intent = &SubmitIntent{
 				Line:       line,

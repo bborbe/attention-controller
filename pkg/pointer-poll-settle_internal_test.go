@@ -195,6 +195,16 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
 		})
 
+		// Reviewer blocking finding: a delivery built for a pre-change answer
+		// (empty answer id) must not pass once the card carries a newer answer
+		// generation.
+		It("is false when a pre-change delivery meets a newer answer generation", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = ""
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
+		})
+
 		It("is false for an answer already delivered", func() {
 			item := pushHeldAnswer()
 			transcript.pollAnswered[pollSessionID] = true
