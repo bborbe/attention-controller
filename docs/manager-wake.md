@@ -364,9 +364,10 @@ hourly re-emit and the repeated store drain, not the first wake.
 Every read failure emits nothing and logs — the next pass wakes normally. A manager with no pane, or
 one whose pane the carrier refuses, is logged once and **parked**; the park clears on liveness, not
 on the next pass. A session another delivery is typing into is **not** parked: the batch keeps its
-place, and a gate transition is held in memory and typed on a later pass, unless the session has
-reported a newer one or the manager is gone. Two overlapping passes cannot double-type an entry: the second is skipped, and the
-next pass diffs against the set the first committed.
+place. A gate transition that was not typed, for any reason, is held in memory and typed on a later
+pass, also after a park clears, unless the session has reported a newer one or its card was closed.
+Two overlapping passes cannot double-type an entry: the second is skipped, and the next pass diffs
+against the set the first committed.
 
 ## The predicates this port reproduces
 

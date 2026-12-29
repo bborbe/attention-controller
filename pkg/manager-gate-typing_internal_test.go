@@ -15,17 +15,21 @@ import (
 // typingTestCarrier records every line the wake pass types into a pane.
 type typingTestCarrier struct {
 	lines []string
-	busy  bool
+	// verdict, when set, is returned instead of typing the line.
+	verdict DeliveryVerdict
+	// deliveries are the delivery objects handed in, in call order.
+	deliveries []*PaneDelivery
 }
 
 func (c *typingTestCarrier) TypeIntoPane(
 	_ context.Context,
-	_ *PaneDelivery,
+	delivery *PaneDelivery,
 	text string,
 	_ bool,
 ) (DeliveryVerdict, string) {
-	if c.busy {
-		return DeliveryBusy, "busy"
+	c.deliveries = append(c.deliveries, delivery)
+	if c.verdict != "" {
+		return c.verdict, "scripted"
 	}
 	c.lines = append(c.lines, text)
 	return DeliveryOK, ""
@@ -112,7 +116,7 @@ var _ = Describe("typeGateRecords", func() {
 		)
 
 		BeforeEach(func() {
-			carrier = &typingTestCarrier{busy: true}
+			carrier = &typingTestCarrier{verdict: DeliveryBusy}
 			sink = &typingTestSink{}
 			states = ManagerGateStates{{
 				SessionID: "A", Label: "A", Decision: ManagerGateGated,
@@ -137,7 +141,7 @@ var _ = Describe("typeGateRecords", func() {
 			Expect(carrier.lines).To(BeEmpty())
 			Expect(sink.emissions).To(BeEmpty())
 
-			carrier.busy = false
+			carrier.verdict = ""
 			pass.typeGateRecords("mgr", states, nil)
 			pass.typeGateRecords("mgr", states, nil)
 			Expect(carrier.lines).To(HaveLen(1))
@@ -146,7 +150,7 @@ var _ = Describe("typeGateRecords", func() {
 
 		It("drops the deferred transition when the session reports a newer one", func() {
 			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
-			carrier.busy = false
+			carrier.verdict = ""
 			newer := record
 			newer.Detail = "9 minutes"
 			pass.typeGateRecords("mgr", states, []ManagerGateRecord{newer})
@@ -154,9 +158,55 @@ var _ = Describe("typeGateRecords", func() {
 			Expect(carrier.lines[0]).To(HaveSuffix("9 minutes"))
 		})
 
-		It("forgets the deferred transitions of a manager that is gone", func() {
+		DescribeTable("keeps a deferred transition through a later pass that types nothing",
+			func(later DeliveryVerdict) {
+				pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+				carrier.verdict = later
+				pass.typeGateRecords("mgr", states, nil)
+				// A manager that is not live has its park cleared.
+				pass.clearParksNotLive()
+				Expect(carrier.lines).To(BeEmpty())
+
+				carrier.verdict = ""
+				pass.typeGateRecords("mgr", states, nil)
+				pass.typeGateRecords("mgr", states, nil)
+				Expect(carrier.lines).To(HaveLen(1))
+				Expect(sink.emissions).To(HaveLen(1))
+			},
+			Entry("retry", DeliveryRetry),
+			Entry("no pane, which parks the manager", DeliveryNoPane),
+			Entry("refuse, which parks the manager", DeliveryRefuse),
+		)
+
+		It("keeps the transitions behind the one that parked the manager", func() {
+			second := record
+			second.Kind, second.Session, second.Label = ManagerGateRecordCleared, "B", "B"
+			carrier.verdict = DeliveryRefuse
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record, second})
+			Expect(carrier.deliveries).To(HaveLen(1))
+
+			carrier.verdict = ""
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(HaveLen(2))
+			Expect(sink.emissions).To(HaveLen(2))
+			Expect(sink.emissions[1].ManagerSession).To(Equal("B"))
+		})
+
+		It("hands the carrier the same delivery again, so it knows what it typed", func() {
+			carrier.verdict = DeliveryRetry
 			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
-			pass.clearParksNotLive()
+			carrier.deliveries[0].PendingLine = "typed before"
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.deliveries).To(HaveLen(2))
+			Expect(carrier.deliveries[1]).To(BeIdenticalTo(carrier.deliveries[0]))
+		})
+
+		It("drops a deferred gate whose card was closed meanwhile", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			carrier.verdict = ""
+			pass.items = nil
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(BeEmpty())
 			Expect(pass.job.deferredGates).To(BeEmpty())
 		})
 	})

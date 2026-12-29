@@ -357,10 +357,12 @@ type managerWakeJob struct {
 	// window cap: keyed by producer session, each holding the items that entered
 	// and the time the first of them did. It is the buffer flushPending closes.
 	pending map[string]map[string]*managerWakeBatch
-	// deferredGates is, per manager session, the gate transitions a busy session
-	// kept from being typed. The tracker has already committed them and reports
-	// each one once, so this list is the only thing that types them later.
-	deferredGates map[string][]ManagerGateRecord
+	// deferredGates is, per manager session, the gate transitions that could not
+	// be typed yet. The tracker has already committed them and reports each one
+	// once, so this list is the only thing that types them later. It outlives a
+	// park and a manager that is briefly not live; it holds at most the last
+	// transitions of each gated session.
+	deferredGates map[string][]deferredGate
 }
 
 // managerWakeBatch is one producer session's pending delivery.
@@ -833,11 +835,6 @@ func (p *wakePass) clearParksNotLive() {
 	live := make(map[string]struct{}, len(p.managers))
 	for _, manager := range p.managers {
 		live[manager] = struct{}{}
-	}
-	for manager := range p.job.deferredGates {
-		if _, ok := live[manager]; !ok {
-			delete(p.job.deferredGates, manager)
-		}
 	}
 	for manager := range p.job.parks {
 		if _, ok := live[manager]; ok {
