@@ -585,5 +585,50 @@ var _ = Describe("dtach delivery", func() {
 			Expect(obs.State).To(Equal(ComposerBusy))
 			Expect(composerHoldsLine(obs, "short draft")).To(BeFalse())
 		})
+
+		It("classifies a draft on the continuation row below an empty prompt row as holding that line", func() {
+			screen := prefix +
+				"\x1b[m\r\r\n❯\u00a0\r\r\n  one line draft\r\r\n" +
+				rule + status
+			obs := observeComposerText(screen)
+			Expect(obs.State).To(Equal(ComposerBusy))
+			Expect(obs.Live).To(BeTrue())
+			Expect(composerHoldsLine(obs, "one line draft")).To(BeTrue())
+			Expect(composerHoldsLine(obs, "one line")).To(BeFalse(),
+				"a prefix of the line is not the line")
+			Expect(composerHoldsLine(obs, "one line draft plus extra words")).To(BeFalse(),
+				"the composer holds less than the wanted line")
+		})
+
+		It("matches a line below several leading empty rows", func() {
+			obs := ComposerObservation{
+				State: ComposerBusy, Live: true, Rows: []string{"", "", "one line draft"},
+			}
+			Expect(composerHoldsLine(obs, "one line draft")).To(BeTrue())
+		})
+
+		It("never matches when every row is empty", func() {
+			obs := ComposerObservation{
+				State: ComposerBusy, Live: true, Rows: []string{"", ""},
+			}
+			Expect(composerHoldsLine(obs, "one line draft")).To(BeFalse())
+		})
+
+		It("never matches a line with an empty row in the middle", func() {
+			obs := ComposerObservation{
+				State: ComposerBusy, Live: true, Rows: []string{"", "one line", "", "draft"},
+			}
+			Expect(composerHoldsLine(obs, "one line draft")).To(BeFalse())
+		})
+
+		It("never matches a line the continuation row holds with extra words", func() {
+			screen := prefix +
+				"\x1b[m\r\r\n❯\u00a0\r\r\n  one line draft plus extra words\r\r\n" +
+				rule + status
+			obs := observeComposerText(screen)
+			Expect(obs.State).To(Equal(ComposerBusy))
+			Expect(composerHoldsLine(obs, "one line draft")).To(BeFalse(),
+				"someone can add words to the stranded line — exact equality only")
+		})
 	})
 })

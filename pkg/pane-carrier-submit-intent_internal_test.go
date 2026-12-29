@@ -220,4 +220,51 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		Expect(err).To(BeNil())
 		Expect(intent.EntersSent).To(Equal(2))
 	})
+
+	It("creates the intent when none is recorded yet", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		store := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		const id = ItemID("abcdef0123456789")
+		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+
+		Expect(store.RecordSubmitIntentEnter(ctx, id, line, 50, true)).To(Succeed())
+		intent, err := store.SubmitIntent(ctx, id)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil())
+		Expect(intent.Line).To(Equal(line))
+		Expect(intent.Offset).To(Equal(int64(50)))
+		Expect(intent.HasOffset).To(BeTrue())
+		Expect(intent.RecordedAt.Time().IsZero()).To(BeFalse())
+		Expect(intent.EnterSent).To(BeTrue())
+		Expect(intent.EntersSent).To(Equal(1))
+		Expect(intent.LastEnterAt).NotTo(BeNil())
+	})
+
+	It("returns an error when the store is closed", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		store := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		Expect(db.Close()).To(Succeed())
+		Expect(store.RecordSubmitIntentEnter(
+			ctx, ItemID("abcdef0123456789"), "line", 50, true,
+		)).NotTo(Succeed())
+	})
 })

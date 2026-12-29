@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -147,12 +148,51 @@ func dtachScreen(composerLine string) string {
 	return "\x1b[H\x1b[J\r\r\n❯\u00a0" + composerLine + "\r\r\n" + rule + status
 }
 
+// dtachContinuationScreen renders the composer the way the TUI drew a stranded
+// draft on 2026-12-28: the prompt glyph row is empty and the draft text sits
+// on the indented continuation row below it.
+func dtachContinuationScreen(composerLine string) string {
+	rule := "\x1b[38;2;62;99;221m────────────────────────\x1b[m\r\r\n"
+	status := "  Haiku 5.5 [░░░] 8% · 77k\r\r\n" +
+		"  ⏵⏵ auto mode on (shift+tab to cycle)\r\r\n"
+	return "\x1b[H\x1b[J\r\r\n❯\u00a0\r\r\n  " + composerLine + "\r\r\n" + rule + status
+}
+
 // dtachDialogScreen renders an open AskUserQuestion menu.
 func dtachDialogScreen() string {
 	return "\x1b[H\x1b[J\r\r\n" +
 		"❯ 1. alpha\r\r\n" +
 		"  2. beta\r\r\n" +
 		"  Enter to select · ↑/↓ to navigate · Esc to cancel\r\r\n"
+}
+
+// fakeAnswerGuard scripts the pre-Enter card re-read: waiting is what
+// DeliveryAnswerStillWaiting answers for a delivery that names a card. A
+// delivery that names no card is refused (fail closed), like the production
+// guard.
+type fakeAnswerGuard struct {
+	waiting bool
+	// requireTie mirrors production's answer-identity check: a delivery with no
+	// AnswerID must carry an AnswerStamp to be tied to the card, else it fails
+	// closed.
+	requireTie bool
+	calls      int
+	last       *PaneDelivery
+}
+
+func (f *fakeAnswerGuard) DeliveryAnswerStillWaiting(
+	_ context.Context,
+	d *PaneDelivery,
+) bool {
+	f.calls++
+	f.last = d
+	if d == nil || d.StoreItemID == "" {
+		return false
+	}
+	if f.requireTie && d.AnswerID == "" && d.AnswerStamp == "" {
+		return false
+	}
+	return f.waiting
 }
 
 // wideTailTranscript models a transcript whose line sits further back than the
@@ -266,6 +306,21 @@ var _ = Describe("pane carrier dtach socket route", func() {
 			"a failed intent write must not be followed by any socket write")
 		Expect(delivery.PendingLine).To(BeEmpty(),
 			"nothing was typed, so the in-process marker is cleared")
+	})
+
+	// A failed Enter record fails closed: the line is typed, but no Enter is sent.
+	It("sends no Enter when the Enter record cannot be written", func() {
+		writer.onSend = func(text string) {
+			writer.screens = []string{dtachScreen(text)}
+		}
+		carrier.intents = &fakeSubmitIntents{enterErr: errors.New("store unavailable")}
+
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("submit intent could not be recorded — no Enter sent"))
+		Expect(writer.sends).To(HaveLen(1), "only the typed line; no Enter")
+		Expect(writer.sends[0].text).NotTo(Equal("\r"))
 	})
 
 	// A killed or timed-out `ps` snapshot used to read as "not under dtach" and
@@ -714,12 +769,16 @@ var _ = Describe("pane carrier dtach socket route", func() {
 			}
 			writer.screens = []string{dtachScreen(text)}
 		}
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		now := t0
+		carrier.now = func() time.Time { return now }
 		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
 		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Expect(writer.screens[0]).To(ContainSubstring(earlier))
 		sendsAfterFirst := len(writer.sends)
 
+		now = t0.Add(10 * time.Second)
 		swallow = false
 		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
 		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
@@ -730,6 +789,120 @@ var _ = Describe("pane carrier dtach socket route", func() {
 			"the stranded line is submitted first")
 		Expect(writer.sends[sendsAfterFirst+1].text).To(ContainSubstring("new answer"))
 		Expect(writer.sends[sendsAfterFirst+2].text).To(Equal("\r"))
+	})
+
+	// the pre-Enter card re-read must not kill
+	// stranded-line recovery. The stranded line belongs to an earlier delivery's
+	// card; the guard reads that card's own item id, never an empty one.
+	It("submits a stranded answer line when its card still waits with the guard wired", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		swallow := true
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				if swallow {
+					return
+				}
+				if len(writer.screens) > 0 && strings.Contains(writer.screens[0], earlier) {
+					transcript.holds[sessionID] = true
+				}
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		now := t0
+		carrier.now = func() time.Time { return now }
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sendsAfterFirst := len(writer.sends)
+
+		now = t0.Add(10 * time.Second)
+		swallow = false
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends[sendsAfterFirst].text).To(Equal("\r"),
+			"the stranded line is submitted first")
+	})
+
+	// Safety control: the stranded line's card no longer waits, so no Enter.
+	It("never presses Enter on a stranded answer line whose card no longer waits", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: false})
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sendsAfterFirst := len(writer.sends)
+
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(writer.sends).To(HaveLen(sendsAfterFirst), "no Enter for the stranded line")
+	})
+
+	// the fixed limit of Enters is enforced inside
+	// dtachSubmit's attempt loop, not only before the call.
+	It("stops the Enter loop at the fixed limit of Enters inside one submit", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		carrier.submitAttempts = 3
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount = maxStrandedEnters - 1
+		delivery.PendingEnterAt = t0.Add(-time.Hour)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("waiting for the transcript"))
+		Expect(reason).To(ContainSubstring(strconv.Itoa(maxStrandedEnters) + " Enters"))
+		Expect(writer.sends).To(HaveLen(1), "only the last allowed Enter is sent")
+	})
+
+	// The Enter count of a stranded earlier line survives its retries, so the
+	// fixed limit holds across attempts too.
+	It("stops retrying a stranded earlier line after the fixed limit of Enters", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		carrier.submitAttempts = maxStrandedEnters
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sendsAfterFirst := len(writer.sends)
+		Expect(sendsAfterFirst).To(Equal(1+maxStrandedEnters),
+			"the typed line plus the limit of Enters")
+
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("waiting for the transcript"))
+		Expect(writer.sends).To(HaveLen(sendsAfterFirst), "no further Enter")
 	})
 
 	It("stops the Enter loop when the context is cancelled", func() {
@@ -759,6 +932,371 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(dtach).To(BeTrue())
 		Expect(terminal).To(Equal("skipped"))
 		Expect(writer.terminalCalls).To(BeZero())
+	})
+
+	// SC1 recovery: a stranded answer line drawn on the continuation row below
+	// an empty prompt row is submitted with one Enter and never retyped.
+	It("submits a stranded answer line on the continuation row below an empty prompt row", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1), "only the Enter is sent — never a retype")
+		Expect(writer.sends[0].text).To(Equal("\r"))
+	})
+
+	// SC1 safety: someone can add words to the stranded line — an exact match
+	// only, never a prefix or an item-id containment match.
+	It("never presses Enter when the stranded line carries extra text", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen(line + " extra words")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	It("never presses Enter when the continuation row holds other text", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen("operator draft")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// A stranded line from an earlier delivery of the same card, whose card no
+	// longer waits for delivery, is never Entered.
+	It("never presses Enter for a superseded answer's stranded line", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		oldLine := "Operator answer, via attention board: allow [" + storeID +
+			" @ 2026-12-28T21:00:00Z]"
+		carrier.rememberTyped(ctx, dtachTypedKey(sessionID), typedLine{
+			sessionID: sessionID, line: oldLine, at: 50, hasAt: true,
+		})
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: false})
+		writer.screens = []string{dtachContinuationScreen(oldLine)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// A pre-change answer carries an empty AnswerID even when its typed record
+	// names the card; the line's answered-at stamp must reach the guard so the
+	// delivery is tied to the card instead of failing closed forever.
+	It("submits a stranded pre-change answer tied by its answered-at stamp", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		oldLine := "Operator answer, via attention board: allow [" + storeID +
+			" @ 2026-12-28T21:00:00Z]"
+		carrier.rememberTyped(ctx, dtachTypedKey(sessionID), typedLine{
+			sessionID: sessionID, line: oldLine, at: 50, hasAt: true,
+			storeItemID: storeID, answerID: "",
+		})
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true, requireTie: true})
+		delivery.AnswerID = AnswerID("answer-1")
+		writer.screens = []string{dtachContinuationScreen(oldLine)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				if len(writer.screens) > 0 && strings.Contains(writer.screens[0], oldLine) {
+					transcript.holdsAny[sessionID] = true
+				}
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends[0].text).To(Equal("\r"), "the stranded line is submitted first")
+	})
+
+	// A legacy stranded answer line (typed record written before the card id
+	// was stored) is tied to its card by the line's own marker and submitted
+	// when that card still waits.
+	It("submits a legacy stranded answer line tied by its rendered marker", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		oldLine := "Operator answer, via attention board: allow [" + storeID +
+			" @ 2026-12-28T21:00:00Z]"
+		carrier.rememberTyped(ctx, dtachTypedKey(sessionID), typedLine{
+			sessionID: sessionID, line: oldLine, at: 50, hasAt: true,
+		})
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		writer.screens = []string{dtachContinuationScreen(oldLine)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				if len(writer.screens) > 0 && strings.Contains(writer.screens[0], oldLine) {
+					transcript.holdsAny[sessionID] = true
+				}
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends[0].text).To(Equal("\r"), "the stranded line is submitted first")
+	})
+
+	// Stranded text that carries no card marker cannot be tied to a card: it is
+	// never Entered and the carrier drops its claim so it is treated as foreign
+	// composer text instead of wedging the session.
+	It("never presses Enter on stranded text that cannot be tied to a card", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		carrier.rememberTyped(ctx, dtachTypedKey(sessionID), typedLine{
+			sessionID: sessionID, line: "untied old text", at: 50, hasAt: true,
+		})
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		writer.screens = []string{dtachContinuationScreen("untied old text")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("composer holds text this delivery did not type"))
+		Expect(writer.sends).To(BeEmpty())
+		Expect(carrier.typedHere(dtachTypedKey(sessionID), sessionID, "untied old text")).To(BeFalse(),
+			"the untied record is dropped so it is foreign text")
+	})
+
+	// The bounded wait after an Enter already sent applies to a stranded line's
+	// retry too, not only to the delivery's own line.
+	It("waits on a stranded line whose Enter was already sent inside the window", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		oldLine := "Operator answer, via attention board: allow [" + storeID +
+			" @ 2026-12-28T21:00:00Z]"
+		carrier.rememberTyped(ctx, dtachTypedKey(sessionID), typedLine{
+			sessionID: sessionID, line: oldLine, at: 50, hasAt: true,
+			enterSent: true, enterCount: 1, enterAt: libtime.DateTime(t0),
+		})
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		writer.screens = []string{dtachContinuationScreen(oldLine)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("Enter was already sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	It("never presses Enter when the transcript already holds the line", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holdsAny[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("already delivered"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// Two retries in a row submit once: after the first Enter is sent and the
+	// transcript has not confirmed yet, a second attempt waits instead of
+	// pressing Enter again.
+	It("submits a stranded line once across two retries", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false // the transcript does not confirm yet
+		carrier.submitAttempts = 1
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		writer.screens = []string{dtachContinuationScreen(line)}
+		first, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(writer.sends).To(HaveLen(1), "the first retry presses Enter once")
+		second, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(second).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("Enter was already sent"))
+		Expect(writer.sends).To(HaveLen(1), "the second retry presses no Enter")
+	})
+
+	// the answer guard is for answer deliveries only.
+	// A bare wake line (a manager wake for one item, a compact-trio command)
+	// names an item id but is not an answer — it must still be typed and Entered
+	// when the guard would refuse that card as an answer.
+	It("types a bare wake line even when the answer guard refuses its card", func() {
+		guard := &fakeAnswerGuard{waiting: false}
+		carrier.SetAnswerGuard(guard)
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		wake := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, wake, "wake line", true)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2), "the wake line and its Enter")
+	})
+
+	// SC1 safety: the card is re-read directly before the Enter, so an answer
+	// taken by the Stop-hook pointer poll, withdrawn or superseded is never
+	// pressed into the session.
+	It("never presses Enter when the answer no longer waits for delivery", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		guard := &fakeAnswerGuard{waiting: false}
+		carrier.SetAnswerGuard(guard)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(reason).To(ContainSubstring("no Enter sent"))
+		Expect(writer.sends).To(BeEmpty())
+		Expect(guard.calls).To(BeNumerically(">=", 1))
+	})
+
+	It("never presses Enter when the pointer poll takes the answer between typing and the Enter", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		guard := &fakeAnswerGuard{waiting: false}
+		carrier.SetAnswerGuard(guard)
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == line {
+				writer.screens = []string{dtachScreen(text)}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(writer.sends).To(HaveLen(1), "the text was typed, the Enter was not sent")
+		Expect(writer.sends[0].text).To(Equal(line))
+	})
+
+	It("presses Enter when the answer still waits for delivery", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1))
+		Expect(writer.sends[0].text).To(Equal("\r"))
+	})
+
+	// "typed" and "Enter sent" are kept apart. A line
+	// typed before a controller restart — including an old stored record that has
+	// no enter_sent field at all — is submitted with one Enter when the input
+	// holds exactly the line, the transcript lacks it and the card still waits.
+	It("submits a line from an old stored record with no enter_sent field with one Enter", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		intents := &fakeSubmitIntents{
+			intent: &SubmitIntent{Line: line, Offset: 50, HasOffset: true},
+		}
+		carrier.intents = intents
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1), "only the Enter is sent")
+		Expect(writer.sends[0].text).To(Equal("\r"))
+		Expect(intents.enters).To(HaveLen(1), "the Enter is recorded in the durable intent")
+	})
+
+	// A restored marker whose stored Enter WAS sent waits instead of pressing
+	// again right away.
+	It("waits on a restored marker whose Enter was already sent", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		last := libtime.DateTime(t0)
+		intents := &fakeSubmitIntents{
+			intent: &SubmitIntent{
+				Line: line, Offset: 50, HasOffset: true,
+				EnterSent: true, EntersSent: 1, LastEnterAt: &last,
+			},
+		}
+		carrier.intents = intents
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("Enter was already sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// An Enter swallowed (line still there after the bounded wait, no transcript
+	// line, card still waiting) gets one more Enter.
+	It("sends one more Enter when the previous Enter was swallowed after the bounded wait", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		carrier.submitAttempts = 1
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount = 1
+		delivery.PendingEnterAt = t0.Add(-10 * time.Second)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1), "one more Enter")
+	})
+
+	// Past the fixed upper limit of Enters the carrier waits for the transcript.
+	It("never sends another Enter once the fixed limit of Enters is spent", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount = maxStrandedEnters
+		delivery.PendingEnterAt = t0.Add(-time.Hour)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("waiting for the transcript"))
+		Expect(writer.sends).To(BeEmpty())
 	})
 
 	Describe("DtachFallbackSocket", func() {
