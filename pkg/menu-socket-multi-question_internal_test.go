@@ -260,6 +260,32 @@ var live3NextCursorLines = []string{
 	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
 }
 
+var live3AnsweredColourLines = []string{
+	"  Ask  Run3A ✔   Run3B   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick a colour?",
+	"    1. TEST red",
+	"       probe option",
+	"  ❯ 2. TEST green ✔",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3ForeignAnsweredLines = []string{
+	"  Ask  Run3A ✔   Run3B   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick a colour?",
+	"  ❯ 1. TEST red ✔",
+	"       probe option",
+	"    2. TEST green",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
 var live3ReviewLines = []string{
 	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
 	"",
@@ -1421,5 +1447,61 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(screen.Footer).To(ContainSubstring("enter to confirm"))
 		Expect(screen.Options).To(HaveLen(4))
 		Expect(screen.TabStrip).To(Equal("Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit"))
+	})
+
+	It("parses the live single-select check mark as a ticked option", func() {
+		screen := ParseMenuScreen(live3AnsweredColourLines)
+		Expect(screen.Open).To(BeTrue())
+		Expect(screen.Options).To(HaveLen(3))
+		Expect(screen.Options[1].Label).To(Equal("TEST green"))
+		Expect(screen.Options[1].Ticked).To(BeTrue())
+		Expect(screen.Cursor).To(Equal(1))
+	})
+
+	It("advances an already answered single-select tab this route answered and submits the rest", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{
+			ParseMenuScreen(live3InitialLines),
+			ParseMenuScreen(live3InitialLines), // unused: call 2 errors
+			ParseMenuScreen(live3AnsweredColourLines),
+			ParseMenuScreen(live3FirstTickedLines),
+			ParseMenuScreen(live3SecondTickedLines),
+			ParseMenuScreen(live3ToggledLines),
+			ParseMenuScreen(live3ReviewLines),
+			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := capturerOf(deliverer)
+		capturer.errOnCall = 2
+		capturer.err = errors.New("capture after first tab failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(Equal([]string{"2"}))
+
+		sent = sent[:0]
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(second).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"\t", "2", "1", "3", "\t", "1"}))
+	})
+
+	It("refuses a single-select tab already answered with a different answer as half answered", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{ParseMenuScreen(live3ForeignAnsweredLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
 	})
 })

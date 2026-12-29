@@ -132,10 +132,16 @@ func (d *menuSocketDeliverer) answerQuestionTab(
 	st, hasInFlight := d.inFlightState(sessionID, itemID)
 	allowProgress := hasInFlight && tabAnswered(st, idx) ||
 		(question.Multi && hasInFlight && st.sentToggles && st.multiQuestion == idx)
-	// A retry whose screen still shows a tab this route already answered: a
-	// tick this attempt did not give is refused as half answered (see
+	// A retry whose screen still shows a single-select tab this route already
+	// answered (the live screen marks the chosen option with a trailing check
+	// mark, parsed as Ticked): only the advance key is sent. A tick this
+	// attempt did not give is refused as half answered (see
 	// VerifyQuestionScreen below); a screen without the tick is answered again
 	// by the normal path.
+	if !skip && !question.Multi && hasInFlight && tabAnswered(st, idx) &&
+		menuRowTicked(screen, question, wanted[0]) {
+		return d.continueSingleAnsweredTab(ctx, socket, screen, question, wanted)
+	}
 	if reason := d.matcher.VerifyQuestionScreen(screen, question, wanted, allowProgress); reason != "" {
 		return true, DeliveryRefuse, reason
 	}
@@ -164,6 +170,25 @@ func (d *menuSocketDeliverer) answerQuestionTab(
 		d.recordAnsweredTab(sessionID, itemID, idx)
 	}
 	return handled, verdict, reason
+}
+
+// continueSingleAnsweredTab advances past a single-select tab this route
+// already answered when the screen still shows it with the card's own answer
+// ticked: only the advance key is sent.
+func (d *menuSocketDeliverer) continueSingleAnsweredTab(
+	ctx context.Context,
+	socket string,
+	screen MenuScreen,
+	question MenuQuestion,
+	wanted []string,
+) (bool, DeliveryVerdict, string) {
+	if reason := d.matcher.VerifyQuestionScreen(screen, question, wanted, true); reason != "" {
+		return true, DeliveryRefuse, reason
+	}
+	if err := d.send(ctx, socket, "\t"); err != nil {
+		return true, DeliveryRetry, "send Tab into dtach socket failed: " + err.Error()
+	}
+	return false, "", ""
 }
 
 // sendQuestionKeys sends one question's keys and records the printable digits

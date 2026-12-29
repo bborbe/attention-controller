@@ -131,10 +131,18 @@ func parseMenuRows(lines []string, start, footer int) ([]MenuOption, int, int, b
 		if err != nil {
 			continue
 		}
+		label := strings.TrimSpace(m[4])
+		ticked := strings.TrimSpace(m[3]) != ""
+		// The live 2.1.358 single-select screen marks the chosen option with a
+		// trailing check mark ("❯ 2. TEST green ✔") instead of a checkbox.
+		if strings.HasSuffix(label, "✔") {
+			ticked = true
+			label = strings.TrimSpace(strings.TrimSuffix(label, "✔"))
+		}
 		options = append(options, MenuOption{
 			Digit:  digit,
-			Label:  strings.TrimSpace(m[4]),
-			Ticked: strings.TrimSpace(m[3]) != "",
+			Label:  label,
+			Ticked: ticked,
 		})
 		if strings.TrimSpace(m[1]) != "" {
 			cursor = len(options) - 1
