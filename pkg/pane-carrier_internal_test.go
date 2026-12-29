@@ -814,7 +814,7 @@ var _ = Describe("pane carrier", func() {
 				"the composer holds the carrier's line byte-for-byte")
 		})
 
-		// Reviewer blocking finding: a bare wake line names an item id but is not
+		// a bare wake line names an item id but is not
 		// an answer — the answer guard must not refuse its Enter.
 		It("types a bare wake line even when the answer guard refuses its card", func() {
 			writer.swallowEnter = false
@@ -831,7 +831,7 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
 		})
 
-		// Reviewer blocking finding: the fixed limit of Enters is enforced inside
+		// the fixed limit of Enters is enforced inside
 		// the submit loop, not only before it.
 		It("stops the Enter loop at the fixed limit of Enters inside one submit", func() {
 			carrier.submitAttempts = 3

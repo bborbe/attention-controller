@@ -766,7 +766,7 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends[sendsAfterFirst+2].text).To(Equal("\r"))
 	})
 
-	// Reviewer blocking finding: the pre-Enter card re-read must not kill
+	// the pre-Enter card re-read must not kill
 	// stranded-line recovery. The stranded line belongs to an earlier delivery's
 	// card; the guard reads that card's own item id, never an empty one.
 	It("submits a stranded answer line when its card still waits with the guard wired", func() {
@@ -826,7 +826,7 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends).To(HaveLen(sendsAfterFirst), "no Enter for the stranded line")
 	})
 
-	// Reviewer blocking finding: the fixed limit of Enters is enforced inside
+	// the fixed limit of Enters is enforced inside
 	// dtachSubmit's attempt loop, not only before the call.
 	It("stops the Enter loop at the fixed limit of Enters inside one submit", func() {
 		writer.statuses[sessionID] = "shell"
@@ -990,7 +990,7 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends).To(HaveLen(1), "the second retry presses no Enter")
 	})
 
-	// Reviewer blocking finding: the answer guard is for answer deliveries only.
+	// the answer guard is for answer deliveries only.
 	// A bare wake line (a manager wake for one item, a compact-trio command)
 	// names an item id but is not an answer — it must still be typed and Entered
 	// when the guard would refuse that card as an answer.
@@ -1065,7 +1065,7 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends[0].text).To(Equal("\r"))
 	})
 
-	// Reviewer blocking finding: "typed" and "Enter sent" are kept apart. A line
+	// "typed" and "Enter sent" are kept apart. A line
 	// typed before a controller restart — including an old stored record that has
 	// no enter_sent field at all — is submitted with one Enter when the input
 	// holds exactly the line, the transcript lacks it and the card still waits.
