@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.7
 
 - fix: **the sweep-gate stuck rules read a task's log file when one exists.** Once task logs move to dedicated log files a worker writes `logs/tasks/<page name> Log.md` and never touches the page, so the `# Progress` hash and the page change instant both stop moving and a working session reads as stuck. `SweepGateTask` gains `HasLog` and `LogChangedAt`; `sweepGateReadTask` (`pkg/sweep-gate-resolve.go`) reads the log file through vault-api `GetPage` and sets `ProgressHash = SweepGateLogProgressHash(content)`; `SweepGateIdleStuck` (`pkg/sweep-gate-stuck.go`) measures `LogChangedAt` when `HasLog`; `sweepGateSnapshotTask` gains `progress_changed_at` (`pkg/sweep-gate-classify.go`), carried across ticks so the idle rule can measure the log file's age (vault-api serves a page's content, not its mtime). A bulk move leaves the hash unchanged because the entries move to the log verbatim. Tests: `pkg/sweep-gate-stuck_internal_test.go`, `pkg/sweep-gate-resolve_internal_test.go`, `pkg/sweep-gate-classify_internal_test.go`. Task: 2d7310f3-eac0-4930-aeb1-5be2bbe9c9b5
 
