@@ -248,7 +248,20 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 			item := pushHeldAnswer()
 			transcript.pollAnswered[pollSessionID] = true
 			Expect(job.DeliverOnce(ctx)).To(Succeed())
+			// Clear the poll evidence so the delivered state itself is what the
+			// guard refuses, not the pointer-poll branch.
+			transcript.pollAnswered[pollSessionID] = false
 			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse())
+		})
+
+		// A legacy delivery (no answer id) whose stamp differs from the card's
+		// answered_at is a superseded answer: refused through the stamp branch.
+		It("is false when a legacy delivery's answered-at stamp differs", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = ""
+			delivery.AnswerStamp = "2000-01-01T00:00:00Z"
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
 		})
 
 		// A non-bare delivery that names no card (a stranded answer line restored
