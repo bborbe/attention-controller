@@ -33,6 +33,14 @@ type SubmitIntent struct {
 	HasOffset bool `json:"has_offset"`
 	// RecordedAt is when the intent was written.
 	RecordedAt libtime.DateTime `json:"recorded_at"`
+	// EnterSent records that an Enter was sent for this line. It is kept apart
+	// from the intent's own existence (the line was typed): a restart can tell
+	// a stranded line whose Enter was never sent from one whose Enter was.
+	EnterSent bool `json:"enter_sent,omitempty"`
+	// EntersSent counts the Enters sent for this line — the bounded retry limit.
+	EntersSent int `json:"enters_sent,omitempty"`
+	// LastEnterAt is when the last Enter was sent.
+	LastEnterAt *libtime.DateTime `json:"last_enter_at,omitempty"`
 }
 
 // SubmitIntentStore persists the submit-intent so a restart can read it.
@@ -42,6 +50,16 @@ type SubmitIntent struct {
 type SubmitIntentStore interface {
 	// RecordSubmitIntent writes the intent BEFORE the Enter.
 	RecordSubmitIntent(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+	// RecordSubmitIntentEnter marks the intent as having sent an Enter for its
+	// line, keeping "typed" and "Enter sent" apart in the durable record. It
+	// creates the intent when none is recorded yet.
+	RecordSubmitIntentEnter(
 		ctx context.Context,
 		itemID ItemID,
 		line string,

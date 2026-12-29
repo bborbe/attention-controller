@@ -8,6 +8,7 @@ import (
 	"context"
 
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 // PaneTypedLine is the durable record of the last line the carrier typed into
@@ -30,6 +31,17 @@ type PaneTypedLine struct {
 	At int64 `json:"at"`
 	// HasAt reports whether At is meaningful.
 	HasAt bool `json:"has_at"`
+	// StoreItemID is the card the line was typed for; empty for a wake line or
+	// a record written before this field existed.
+	StoreItemID string `json:"store_item_id,omitempty"`
+	// AnswerID is the answer generation the line was typed for.
+	AnswerID AnswerID `json:"answer_id,omitempty"`
+	// EnterSent reports that an Enter was sent for the recorded line.
+	EnterSent bool `json:"enter_sent,omitempty"`
+	// EntersSent counts the Enters sent for the recorded line.
+	EntersSent int `json:"enters_sent,omitempty"`
+	// LastEnterAt is when the last Enter was sent for the recorded line.
+	LastEnterAt *libtime.DateTime `json:"last_enter_at,omitempty"`
 }
 
 // PaneTypedLineStore persists the per-pane typed line so a restart can restore

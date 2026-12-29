@@ -8,6 +8,7 @@ import (
 	"context"
 	"strconv"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -27,6 +28,15 @@ type typedLine struct {
 	bare      bool
 	at        int64
 	hasAt     bool
+	// storeItemID and answerID name the card the line was typed for; empty
+	// for a wake line or a record written before these fields existed.
+	storeItemID string
+	answerID    AnswerID
+	// enterSent, enterCount and enterAt carry the Enter state of the recorded
+	// line, so the fixed Enter limit holds across retries of a stranded line.
+	enterSent  bool
+	enterCount int
+	enterAt    libtime.DateTime
 }
 
 // rememberTyped records the line about to be typed into the pane, and persists
@@ -47,13 +57,22 @@ func (c *paneCarrier) persistTyped(ctx context.Context, pane int, typed typedLin
 	if c.typedLines == nil {
 		return
 	}
-	err := c.typedLines.RecordTypedLine(ctx, pane, PaneTypedLine{
-		SessionID: typed.sessionID,
-		Line:      typed.line,
-		Bare:      typed.bare,
-		At:        typed.at,
-		HasAt:     typed.hasAt,
-	})
+	record := PaneTypedLine{
+		SessionID:   typed.sessionID,
+		Line:        typed.line,
+		Bare:        typed.bare,
+		At:          typed.at,
+		HasAt:       typed.hasAt,
+		StoreItemID: typed.storeItemID,
+		AnswerID:    typed.answerID,
+		EnterSent:   typed.enterSent,
+		EntersSent:  typed.enterCount,
+	}
+	if !typed.enterAt.Time().IsZero() {
+		at := typed.enterAt
+		record.LastEnterAt = &at
+	}
+	err := c.typedLines.RecordTypedLine(ctx, pane, record)
 	if err != nil {
 		glog.V(2).Infof("carrier=record-typed pane=%d error=%v", pane, err)
 	}
@@ -107,13 +126,21 @@ func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
 		if _, exists := c.typed[pane]; exists {
 			continue
 		}
-		c.typed[pane] = typedLine{
-			sessionID: line.SessionID,
-			line:      line.Line,
-			bare:      line.Bare,
-			at:        line.At,
-			hasAt:     line.HasAt,
+		typed := typedLine{
+			sessionID:   line.SessionID,
+			line:        line.Line,
+			bare:        line.Bare,
+			at:          line.At,
+			hasAt:       line.HasAt,
+			storeItemID: line.StoreItemID,
+			answerID:    line.AnswerID,
+			enterSent:   line.EnterSent,
+			enterCount:  line.EntersSent,
 		}
+		if line.LastEnterAt != nil {
+			typed.enterAt = *line.LastEnterAt
+		}
+		c.typed[pane] = typed
 	}
 }
 
