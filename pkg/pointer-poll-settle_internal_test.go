@@ -13,6 +13,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -21,6 +22,15 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// failingGetStore fails every card read, to pin the guard's fail-closed path.
+type failingGetStore struct {
+	AttentionStore
+}
+
+func (f failingGetStore) Get(ctx context.Context, itemID ItemID) (*Item, error) {
+	return nil, errors.New("store read failed")
+}
 
 var _ = Describe("the pointer-poll read settles the answer", func() {
 	const (
@@ -144,6 +154,118 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 		report, err := store.Delivery(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(report.Carrier).NotTo(Equal(PointerPollCarrier))
+	})
+
+	// The delivery arm's guard re-reads the card directly before the Enter, so
+	// an answer taken between the start of the attempt and the keystroke is
+	// never pressed into the session.
+	Describe("DeliveryAnswerStillWaiting", func() {
+		deliveryFor := func(item *Item) *PaneDelivery {
+			return &PaneDelivery{
+				SessionID:   pollSessionID,
+				StoreItemID: string(item.ItemID),
+				AnswerID:    item.AnswerID,
+			}
+		}
+		guard := func() DeliveryAnswerGuard {
+			g, ok := job.(DeliveryAnswerGuard)
+			Expect(ok).To(BeTrue(), "the watcher job implements the delivery answer guard")
+			return g
+		}
+
+		It("is true while the card waits for the current answer", func() {
+			item := pushHeldAnswer()
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeTrue())
+		})
+
+		It("is false once the transcript holds the poll ANSWERED result", func() {
+			item := pushHeldAnswer()
+			transcript.pollAnswered[pollSessionID] = true
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse(),
+				"the pointer poll already took the answer")
+		})
+
+		It("is false for a withdrawn card", func() {
+			item := pushHeldAnswer()
+			// A held card is closable once an arm has looked at the answer; the
+			// arm-named close is the legal withdrawal.
+			_, err := store.RecordAttempt(
+				ctx, item.ItemID, attentionWatcherCarrier, RetriedOutcome, pollSessionID,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(err).To(BeNil())
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse())
+		})
+
+		It("is false for a superseded answer", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = AnswerID("another-answer-generation")
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
+		})
+
+		// A delivery built for a pre-change answer (empty answer id) must not
+		// pass once the card carries a newer answer generation.
+		It("is false when a pre-change delivery meets a newer answer generation", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = ""
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
+		})
+
+		// A legacy delivery (a stranded answer line restored from a record written
+		// before the answer id was stored) carries no answer id; its answered-at
+		// stamp ties it to the card's current answer.
+		It("is true for a legacy delivery tied by its answered-at stamp", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = ""
+			delivery.AnswerStamp = item.AnsweredAt.Time().UTC().Format(time.RFC3339)
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeTrue())
+		})
+
+		It("is false when the delivery's answered-at stamp differs from the card", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerStamp = "2000-01-01T00:00:00Z"
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
+		})
+
+		It("is false when the store read fails", func() {
+			item := pushHeldAnswer()
+			failing := NewAttentionWatcherJob(
+				failingGetStore{AttentionStore: store}, carrier, nil, time.Hour, clock,
+				WithAttentionWatcherTranscripts(transcript),
+			)
+			g, ok := failing.(DeliveryAnswerGuard)
+			Expect(ok).To(BeTrue())
+			Expect(g.DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse(),
+				"a store read error fails closed")
+		})
+
+		It("is false for an answer already delivered", func() {
+			item := pushHeldAnswer()
+			transcript.pollAnswered[pollSessionID] = true
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse())
+		})
+
+		// A non-bare delivery that names no card (a stranded answer line restored
+		// from a record written before the card id was stored) cannot be re-read,
+		// so it fails closed. Bare wake lines skip the guard in the carrier.
+		It("is false when the delivery names no card", func() {
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, &PaneDelivery{
+				SessionID: pollSessionID,
+			})).To(BeFalse())
+		})
+
+		It("is false for a missing card", func() {
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, &PaneDelivery{
+				SessionID:   pollSessionID,
+				StoreItemID: "ffffffffffffffffffffffffffffffff",
+			})).To(BeFalse())
+		})
 	})
 })
 
