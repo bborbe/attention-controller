@@ -278,7 +278,7 @@ var _ = Describe("transcriptPollAnswered", func() {
 	It("matches the attention-ask.py script form a session really runs", func() {
 		raw := lines(
 			toolUse("tool-1",
-				"python3 /Users/test/.claude/plugins/cache/claude-supervisor/supervisor/0.546.1/scripts/attention-ask.py poll "+itemID,
+				"python3 /opt/scripts/attention-ask.py poll "+itemID,
 				"2026-01-02T10:21:11.462Z"),
 			toolResult("tool-1", "ANSWERED: option: TEST yes\\nANSWERED_BY: operator", "2026-01-02T10:21:11.989Z"),
 		)
@@ -288,7 +288,7 @@ var _ = Describe("transcriptPollAnswered", func() {
 
 	It("matches a poll with a path to the attention-ask binary", func() {
 		raw := lines(
-			toolUse("tool-1", "~/.local/bin/attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
+			toolUse("tool-1", "/usr/local/bin/attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
 			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
 		)
 
@@ -298,7 +298,7 @@ var _ = Describe("transcriptPollAnswered", func() {
 	It("matches a poll inside a wrapper command", func() {
 		raw := lines(
 			toolUse("tool-1",
-				"~/.claude/scripts/wait-bounded.sh 28800 'python3 /x/scripts/attention-ask.py poll "+itemID+
+				"/opt/scripts/wait-bounded.sh 28800 'python3 /x/scripts/attention-ask.py poll "+itemID+
 					" | grep -q \"^ANSWERED\"'",
 				"2026-01-02T10:21:11.462Z"),
 			toolResult("tool-1", "starting wait\\nANSWERED: option: TEST yes\\nTERMINAL: 0", "2026-01-02T10:21:11.989Z"),
