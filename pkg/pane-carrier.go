@@ -115,6 +115,10 @@ type PaneDelivery struct {
 	// id after the mark, the mark stays on the old file and is never applied to
 	// the new one.
 	PendingAtSessionID string
+	// PendingAtTime is when the byte mark was taken (the intent's RecordedAt when
+	// restored from the durable store). It bounds the lag wait when the session
+	// continued since the mark.
+	PendingAtTime time.Time
 	// PendingEnterSent records that an Enter was sent for PendingLine — across
 	// every submit call, not only the current attempt loop. A marker restored
 	// from the durable store takes the stored `enter_sent` flag: "typed" and
@@ -721,6 +725,11 @@ func (c *paneCarrier) retypeGuard(
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 			" composer empty; transcript still behind — waiting"
 	}
+	if c.markMoved(delivery) {
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+			" the session continued after the typed line and the continued transcript " +
+			"does not show it — delivery uncertain"
+	}
 	delivery.clearPending()
 	return "", ""
 }
@@ -860,6 +869,7 @@ func (c *paneCarrier) send(
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
 	delivery.PendingAtSessionID = mark.SessionID
+	delivery.PendingAtTime = c.currentTime()
 	delivery.PendingEnterSent = false
 	delivery.PendingEnterCount = 0
 	delivery.PendingEnterAt = time.Time{}
@@ -892,6 +902,7 @@ func (c *paneCarrier) send(
 	}
 	c.rememberTyped(ctx, pane, typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		atSessionID: mark.SessionID,
 		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
 	})
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
@@ -941,6 +952,7 @@ func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDel
 	delivery.PendingAt = intent.Offset
 	delivery.HasPendingAt = intent.HasOffset
 	delivery.PendingAtSessionID = intent.OffsetSessionID
+	delivery.PendingAtTime = intent.RecordedAt.Time()
 	// ⚠️ "Typed" and "Enter sent" are kept apart in the durable record: the
 	// intent's existence means the line was typed, `enter_sent` means an Enter
 	// was sent for it. A marker restored with no Enter sent stays submittable.
@@ -972,17 +984,9 @@ func (c *paneCarrier) recordSubmitIntent(
 	}
 	// Record the byte mark WITH the session whose transcript file it was read
 	// from, so a restart never applies it to a different file.
-	var err error
-	if sessionStore, ok := c.intents.(SubmitIntentSessionStore); ok {
-		err = sessionStore.RecordSubmitIntentSession(
-			ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset, offsetSessionID,
-		)
-	} else {
-		err = c.intents.RecordSubmitIntent(
-			ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset,
-		)
-	}
-	if err != nil {
+	if err := c.intents.RecordSubmitIntent(
+		ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset, offsetSessionID,
+	); err != nil {
 		glog.V(2).Infof(
 			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
@@ -1007,6 +1011,7 @@ func (c *paneCarrier) recordSubmitIntentEnter(
 	}
 	if err := c.intents.RecordSubmitIntentEnter(
 		ctx, ItemID(delivery.StoreItemID), line, delivery.PendingAt, delivery.HasPendingAt,
+		delivery.PendingAtSessionID,
 	); err != nil {
 		glog.V(2).Infof(
 			"carrier=record-submit-intent-enter item=%s error=%v", delivery.StoreItemID, err,
@@ -1529,6 +1534,7 @@ func (d *PaneDelivery) clearPending() {
 	d.PendingAt = 0
 	d.HasPendingAt = false
 	d.PendingAtSessionID = ""
+	d.PendingAtTime = time.Time{}
 	d.PendingEnterSent = false
 	d.PendingEnterCount = 0
 	d.PendingEnterAt = time.Time{}
@@ -1571,8 +1577,9 @@ func (c *paneCarrier) transcriptMark(sessionID string) transcriptProofMark {
 // window past the pending mark, where the line's absence proves nothing.
 // ⚠️ A byte offset belongs to one file: the mark is compared only with the file
 // it was read from. When the session continued in a new id since the mark, the
-// old offset is never applied to the new file — the transcript has moved on, so
-// the lag has elapsed.
+// old offset is never applied to the new file: the lag stays behind until
+// AttentionDeliveryBound has elapsed since the mark was taken — the same time
+// limit the watcher's submit-intent reconcile uses — and is elapsed past it.
 func (c *paneCarrier) transcriptBehind(delivery *PaneDelivery) bool {
 	if !delivery.HasPendingAt {
 		return false
@@ -1588,11 +1595,27 @@ func (c *paneCarrier) transcriptBehind(delivery *PaneDelivery) bool {
 		return false
 	}
 	if mark.SessionID != markSession {
-		// The session continued since the mark: the old offset belongs to the old
-		// file and is never applied to the new one. The transcript has moved on.
-		return false
+		if delivery.PendingAtTime.IsZero() {
+			return true
+		}
+		return c.currentTime().Sub(delivery.PendingAtTime) < AttentionDeliveryBound
 	}
 	return mark.Offset-delivery.PendingAt < transcriptLagBytes
+}
+
+// markMoved reports whether the pending mark was read from a different
+// session's transcript than the asker's current one (the session continued
+// since the mark).
+func (c *paneCarrier) markMoved(delivery *PaneDelivery) bool {
+	markSession := delivery.PendingAtSessionID
+	if markSession == "" {
+		markSession = delivery.SessionID
+	}
+	mark := c.transcriptMark(delivery.SessionID)
+	if !mark.HasOffset {
+		return false
+	}
+	return mark.SessionID != markSession
 }
 
 // Compile-time guard: the carrier must satisfy its own interface, and the

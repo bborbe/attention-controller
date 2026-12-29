@@ -291,12 +291,53 @@ type fakeTranscriptReader struct {
 	// pollAnswered scripts the pointer-poll read: a session absent from the map
 	// has no poll ANSWERED result in its transcript.
 	pollAnswered map[string]bool
+	// markSessionID scripts the newest session in the continuation chain: a
+	// session absent from the map is its own newest session.
+	markSessionID map[string]string
 }
 
 // PollAnswered reports the scripted pointer-poll read, or false for a session
 // absent from the map — the fail-closed direction the real reader takes.
 func (f *fakeTranscriptReader) PollAnswered(sessionID string, _ string, _ time.Time) bool {
 	return f.pollAnswered[sessionID]
+}
+
+// OffsetAcrossContinuation scripts the newest transcript's mark: the session id
+// is markSessionID[sessionID] when set (a continued session), else the asker.
+func (f *fakeTranscriptReader) OffsetAcrossContinuation(
+	sessionID string,
+) (transcriptProofMark, bool) {
+	offset, ok := f.offsets[sessionID]
+	if !ok {
+		return transcriptProofMark{}, false
+	}
+	markSession := sessionID
+	if s := f.markSessionID[sessionID]; s != "" {
+		markSession = s
+	}
+	return transcriptProofMark{SessionID: markSession, Offset: offset, HasOffset: true}, true
+}
+
+func (f *fakeTranscriptReader) HoldsLineAcrossContinuation(
+	sessionID string,
+	line string,
+	since *int64,
+	_ string,
+	_ time.Time,
+) bool {
+	return f.HoldsLine(sessionID, line, since)
+}
+
+func (f *fakeTranscriptReader) PollAnsweredAcrossContinuation(
+	sessionID string,
+	itemID string,
+	since time.Time,
+) bool {
+	return f.PollAnswered(sessionID, itemID, since)
+}
+
+func (f *fakeTranscriptReader) AtPromptAcrossContinuation(sessionID string) (bool, bool) {
+	return f.AtPrompt(sessionID), true
 }
 
 func (f *fakeTranscriptReader) Path(sessionID string) string {

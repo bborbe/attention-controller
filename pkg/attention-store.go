@@ -340,23 +340,27 @@ type AttentionStore interface {
 
 	// RecordSubmitIntent writes the line+offset a delivery typed, BEFORE the
 	// Enter, so a restart reads it instead of losing the in-process pending marker
-	// to a crash. See SubmitIntentStore.
+	// to a crash. offsetSessionID is the session whose transcript file the byte
+	// mark was read from. See SubmitIntentStore.
 	RecordSubmitIntent(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 
 	// RecordSubmitIntentEnter marks the submit-intent as having sent an Enter
-	// for its line, keeping "typed" and "Enter sent" apart.
+	// for its line, keeping "typed" and "Enter sent" apart. offsetSessionID is
+	// the session whose transcript file the byte mark was read from.
 	RecordSubmitIntentEnter(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 
 	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.

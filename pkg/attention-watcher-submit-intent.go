@@ -180,6 +180,15 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	// the harness may simply not have flushed the line yet: recording it failed
 	// here would type a second copy of an answer that already landed.
 	if !j.submitIntentTranscriptBehind(sessionID, intent) {
+		if j.submitIntentMarkMoved(sessionID, intent) {
+			// ⚠️ The session continued after the typed line and the wait bound
+			// has elapsed without the line in the continued transcript: the
+			// answer is UNCERTAIN, never typed again — the line may still land.
+			return j.recordSubmitIntentUnproven(
+				ctx, item, sessionID, report,
+				"the session continued after the typed line — the continued transcript does not hold it yet",
+			)
+		}
 		return j.recordSubmitIntentNotDelivered(
 			ctx, item, sessionID, delivery,
 			"submit intent reconciled: not delivered — the transcript does not hold the typed line",
@@ -409,9 +418,32 @@ func (j *attentionWatcherJob) submitIntentTranscriptBehind(
 		return true
 	}
 	if mark.SessionID != markSession {
-		return false
+		// ⚠️ The session continued since the mark: the old offset belongs to the
+		// old file and is never applied to the new one. Absence in the new file
+		// proves nothing until the wait bound has elapsed by time: behind while
+		// the bound is still running; elapsed at the bound (the caller records
+		// the answer uncertain and never resends).
+		return !j.submitIntentWaitExpired(intent)
 	}
 	return mark.Offset-intent.Offset < transcriptLagBytes
+}
+
+// submitIntentMarkMoved reports whether the intent's byte mark was read from a
+// different session's transcript than the asker's current one (the session
+// continued since the mark).
+func (j *attentionWatcherJob) submitIntentMarkMoved(
+	sessionID string,
+	intent *SubmitIntent,
+) bool {
+	markSession := intent.OffsetSessionID
+	if markSession == "" {
+		markSession = sessionID
+	}
+	mark := transcriptMarkFor(j.transcripts, sessionID)
+	if !mark.HasOffset {
+		return false
+	}
+	return mark.SessionID != markSession
 }
 
 // itemNotBefore returns the answer time the transcript proof must never read

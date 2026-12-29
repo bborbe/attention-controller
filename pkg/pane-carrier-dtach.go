@@ -312,6 +312,11 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 		return DeliveryRetry, "dtach session " + short +
 			" composer empty; transcript still behind — waiting"
 	}
+	if c.markMoved(delivery) {
+		return DeliveryRetry, "dtach session " + short +
+			" the session continued after the typed line and the continued transcript " +
+			"does not show it — delivery uncertain"
+	}
 	delivery.clearPending()
 	return "", ""
 }
@@ -502,6 +507,7 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
 	delivery.PendingAtSessionID = mark.SessionID
+	delivery.PendingAtTime = c.currentTime()
 	delivery.PendingEnterSent = false
 	delivery.PendingEnterCount = 0
 	delivery.PendingEnterAt = time.Time{}
@@ -515,6 +521,7 @@ func (c *paneCarrier) dtachSend(
 	}
 	c.rememberTyped(ctx, dtachTypedKey(delivery.SessionID), typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		atSessionID: mark.SessionID,
 		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
 	})
 	dd := c.dtachDelivery()
@@ -763,16 +770,17 @@ func (c *paneCarrier) dtachSubmitStranded(
 		}
 	}
 	leftover := &PaneDelivery{
-		SessionID:         typed.sessionID,
-		StoreItemID:       storeItemID,
-		AnswerID:          typed.answerID,
-		AnswerStamp:       answerStamp,
-		PendingLine:       typed.line,
-		PendingAt:         typed.at,
-		HasPendingAt:      typed.hasAt,
-		PendingEnterSent:  typed.enterSent,
-		PendingEnterCount: typed.enterCount,
-		PendingEnterAt:    typed.enterAt.Time(),
+		SessionID:          typed.sessionID,
+		StoreItemID:        storeItemID,
+		AnswerID:           typed.answerID,
+		AnswerStamp:        answerStamp,
+		PendingLine:        typed.line,
+		PendingAt:          typed.at,
+		HasPendingAt:       typed.hasAt,
+		PendingAtSessionID: typed.atSessionID,
+		PendingEnterSent:   typed.enterSent,
+		PendingEnterCount:  typed.enterCount,
+		PendingEnterAt:     typed.enterAt.Time(),
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {

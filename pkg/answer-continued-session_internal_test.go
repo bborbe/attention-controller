@@ -11,10 +11,18 @@ import (
 	"time"
 )
 
+// testHelper is the part of *testing.T the continuation specs use, so both a
+// plain Go test and GinkgoT() can pass themselves.
+type testHelper interface {
+	Helper()
+	Fatal(args ...interface{})
+	Fatalf(format string, args ...interface{})
+}
+
 // carrierForContinuation builds a fake pane writer with one pane holding the
 // asker's session on a dtach-like tty and an empty composer.
 func carrierForContinuation(
-	t *testing.T,
+	t testHelper,
 	root string,
 	session string,
 	pane int,
@@ -151,47 +159,5 @@ func TestAnswerAlreadyInContinuedTranscriptIsNotTypedASecondTime(t *testing.T) {
 	}
 	if got := nonEnterSends(writer.sent); got != 0 {
 		t.Fatalf("typed the answer %d times although the continued transcript holds it, want 0", got)
-	}
-}
-
-// TestOldByteMarkIsNotAppliedToTheContinuedTranscript covers the byte-mark rule:
-// a mark read from the old file stays on the old file; when the session
-// continued since the mark, the lag comparison does not apply it to the new
-// file. A mark read from the continued file is compared with that file.
-func TestOldByteMarkIsNotAppliedToTheContinuedTranscript(t *testing.T) {
-	root := t.TempDir()
-	const (
-		asker = "11111111-2222-3333-4444-555555555555"
-		cont  = "66666666-7777-8888-9999-aaaaaaaaaaaa"
-		pane  = 7
-	)
-	t0 := time.Date(2026, 12, 29, 11, 24, 24, 0, time.UTC)
-	writeTranscriptFile(t, root, asker, continuationLine(t0, asker, cont))
-	writeTranscriptFile(t, root, cont, timedUserLine(t0.Add(time.Minute), "output"))
-
-	_, carrier := carrierForContinuation(t, root, asker, pane)
-
-	// A mark read from the asker's own file is compared only with that file: the
-	// session continued since the mark, so the old offset is never applied to the
-	// new file (the transcript has moved on).
-	delivery := &PaneDelivery{
-		SessionID:          asker,
-		PendingAt:          10,
-		HasPendingAt:       true,
-		PendingAtSessionID: asker,
-	}
-	if carrier.transcriptBehind(delivery) {
-		t.Fatal("an old-file mark must not be compared with the continued transcript")
-	}
-
-	// A mark read from the continued file is compared with the continued file.
-	mark := carrier.transcriptMark(asker)
-	if !mark.HasOffset || mark.SessionID != cont {
-		t.Fatalf("transcriptMark = %+v, want the continued file's mark", mark)
-	}
-	delivery.PendingAt = mark.Offset - 10
-	delivery.PendingAtSessionID = cont
-	if !carrier.transcriptBehind(delivery) {
-		t.Fatal("a mark from the continued file 10 bytes back must still be behind the lag window")
 	}
 }

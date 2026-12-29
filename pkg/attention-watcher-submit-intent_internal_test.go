@@ -147,10 +147,11 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			composerLine: map[int]string{},
 		}
 		transcript = &fakeTranscriptReader{
-			offsets:   map[string]int64{intentReconcileSessionID: 100},
-			holds:     map[string]bool{},
-			holdsAny:  map[string]bool{},
-			turnEnded: map[string]bool{},
+			offsets:       map[string]int64{intentReconcileSessionID: 100},
+			holds:         map[string]bool{},
+			holdsAny:      map[string]bool{},
+			turnEnded:     map[string]bool{},
+			markSessionID: map[string]string{},
 		}
 		carrier = &paneCarrier{
 			writer:             writer,
@@ -166,10 +167,11 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		)
 	})
 
-	// pushAnsweredAndSeedIntent pushes and answers one message card and seeds the
-	// persisted submit intent the previous process wrote before its keystroke —
-	// with NO attempt record for the answer.
-	pushAnsweredAndSeedIntent := func() (*Item, string) {
+	// pushAnsweredAndSeedIntentWith pushes and answers one message card and seeds
+	// the persisted submit intent the previous process wrote before its
+	// keystroke — with NO attempt record for the answer. offsetSessionID is the
+	// session whose transcript file the intent's byte mark was read from.
+	pushAnsweredAndSeedIntentWith := func(offsetSessionID string) (*Item, string) {
 		item, err := store.Push(ctx, PushRequest{
 			ProducerID:      "session-a",
 			ProducerKind:    SessionProducerKind,
@@ -189,8 +191,11 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
 		}
 		line := carrier.renderLine(seed, "allow", false)
-		Expect(store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true)).To(Succeed())
+		Expect(store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true, offsetSessionID)).To(Succeed())
 		return item, line
+	}
+	pushAnsweredAndSeedIntent := func() (*Item, string) {
+		return pushAnsweredAndSeedIntentWith("")
 	}
 
 	It("records it delivered and types no resend when the transcript holds the line", func() {
@@ -284,15 +289,73 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			"after the resend the recorded outcome: %q", report.Outcome)
 	})
 
-	// ⚠️ The idle session: the controller died after writing the intent but
-	// before the text or Enter arrived, and the session waits for exactly this
-	// answer. An idle session writes no transcript, so the lag window never
-	// closes on its own. Past the wait bound the composer decides.
 	advancePastSubmitIntentBound := func() {
 		clock.SetNow(libtime.DateTime(
 			clock.Now().Time().Add(submitIntentWaitBound + time.Second),
 		))
 	}
+
+	// ⚠️ The session continued after the typed line: the mark belongs to the old
+	// file and is never applied to the continued transcript. Absence in the
+	// continued transcript proves nothing until the wait bound has elapsed, so
+	// the watcher waits — and never types the line again.
+	const continuedSessionID = "44444444-5555-6666-7777-888888888888"
+
+	It("waits and types nothing when the session continued and the line is not flushed yet", func() {
+		item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
+		transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
+		transcript.offsets[intentReconcileSessionID] = 100
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(),
+			"a continued transcript still inside the lag window must not trigger a resend")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(NeverAttemptedStatus),
+			"nothing is recorded while waiting: status %q", report.Status)
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil(), "the intent stays until the evidence decides")
+	})
+
+	It("reconciles once when the line appears in the continued transcript", func() {
+		item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
+		transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
+		transcript.holdsAny[intentReconcileSessionID] = true
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(), "the continued transcript holds the line: no resend")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome), "outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("submit intent reconciled"))
+	})
+
+	It("records it uncertain at the bound and never types it again when the continued transcript never holds the line", func() {
+		item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
+		transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
+		advancePastSubmitIntentBound()
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(),
+			"an answer whose session continued is never typed again")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome), "visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the session continued after the typed line"))
+		Expect(report.Reason).To(ContainSubstring("not resending"))
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil(), "the intent stays so the reconcile keeps running")
+	})
+
+	// ⚠️ The idle session: the controller died after writing the intent but
+	// before the text or Enter arrived, and the session waits for exactly this
+	// answer. An idle session writes no transcript, so the lag window never
+	// closes on its own. Past the wait bound the composer decides.
 
 	It("resolves an idle session with an empty composer: records not delivered, then resends", func() {
 		item, _ := pushAnsweredAndSeedIntent()
@@ -424,7 +487,7 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
 		}
 		line := carrier.renderLine(seed, "allow", false)
-		Expect(store.RecordSubmitIntent(ctx, pushed.ItemID, line, 0, true)).To(Succeed())
+		Expect(store.RecordSubmitIntent(ctx, pushed.ItemID, line, 0, true, "")).To(Succeed())
 		transcript.offsets[intentReconcileSessionID] = transcriptLagBytes
 		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
 
@@ -588,7 +651,7 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		Expect(err).To(BeNil())
 		// An intent from an earlier generation, written at T0.
 		Expect(store.RecordSubmitIntent(
-			ctx, pushed.ItemID, "Operator answer, via attention board: old [x @ t0]", 0, true,
+			ctx, pushed.ItemID, "Operator answer, via attention board: old [x @ t0]", 0, true, "",
 		)).To(Succeed())
 		// The current answer lands later, at T1.
 		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Minute)))

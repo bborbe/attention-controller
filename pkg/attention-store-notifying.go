@@ -833,25 +833,9 @@ func (n *notifyingAttentionStore) RecordSubmitIntent(
 	line string,
 	offset int64,
 	hasOffset bool,
-) error {
-	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset)
-}
-
-// RecordSubmitIntentSession delegates and never signals, like RecordSubmitIntent.
-func (n *notifyingAttentionStore) RecordSubmitIntentSession(
-	ctx context.Context,
-	itemID ItemID,
-	line string,
-	offset int64,
-	hasOffset bool,
 	offsetSessionID string,
 ) error {
-	if sessionStore, ok := n.store.(SubmitIntentSessionStore); ok {
-		return sessionStore.RecordSubmitIntentSession(
-			ctx, itemID, line, offset, hasOffset, offsetSessionID,
-		)
-	}
-	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset)
+	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset, offsetSessionID)
 }
 
 // RecordSubmitIntentEnter delegates and never signals, for the same reason
@@ -862,8 +846,11 @@ func (n *notifyingAttentionStore) RecordSubmitIntentEnter(
 	line string,
 	offset int64,
 	hasOffset bool,
+	offsetSessionID string,
 ) error {
-	return n.store.RecordSubmitIntentEnter(ctx, itemID, line, offset, hasOffset)
+	return n.store.RecordSubmitIntentEnter(
+		ctx, itemID, line, offset, hasOffset, offsetSessionID,
+	)
 }
 
 // SubmitIntent delegates and never signals: it is a read.

@@ -39,11 +39,12 @@ func cardFromRenderedLine(line string) (string, string) {
 // It is persisted per pane (PaneTypedLine), so a restart restores it instead of
 // refusing the leftover as foreign text.
 type typedLine struct {
-	sessionID string
-	line      string
-	bare      bool
-	at        int64
-	hasAt     bool
+	sessionID   string
+	line        string
+	bare        bool
+	at          int64
+	hasAt       bool
+	atSessionID string
 	// storeItemID and answerID name the card the line was typed for, so a
 	// stranded line is re-read against its OWN card before its Enter — an
 	// empty id means the line names no card (a wake line).
@@ -83,6 +84,7 @@ func (c *paneCarrier) persistTyped(ctx context.Context, pane int, typed typedLin
 		Bare:        typed.bare,
 		At:          typed.at,
 		HasAt:       typed.hasAt,
+		AtSessionID: typed.atSessionID,
 		StoreItemID: typed.storeItemID,
 		AnswerID:    typed.answerID,
 		EnterSent:   typed.enterSent,
@@ -177,6 +179,7 @@ func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
 			bare:        line.Bare,
 			at:          line.At,
 			hasAt:       line.HasAt,
+			atSessionID: line.AtSessionID,
 			storeItemID: line.StoreItemID,
 			answerID:    line.AnswerID,
 			enterSent:   line.EnterSent,
@@ -262,17 +265,18 @@ func (c *paneCarrier) submitStranded(
 			" composer holds text this delivery did not type — no keystroke sent"
 	}
 	leftover := &PaneDelivery{
-		SessionID:         typed.sessionID,
-		Pane:              pane,
-		StoreItemID:       storeItemID,
-		AnswerID:          typed.answerID,
-		AnswerStamp:       answerStamp,
-		PendingLine:       typed.line,
-		PendingAt:         typed.at,
-		HasPendingAt:      typed.hasAt,
-		PendingEnterSent:  typed.enterSent,
-		PendingEnterCount: typed.enterCount,
-		PendingEnterAt:    typed.enterAt.Time(),
+		SessionID:          typed.sessionID,
+		Pane:               pane,
+		StoreItemID:        storeItemID,
+		AnswerID:           typed.answerID,
+		AnswerStamp:        answerStamp,
+		PendingLine:        typed.line,
+		PendingAt:          typed.at,
+		HasPendingAt:       typed.hasAt,
+		PendingAtSessionID: typed.atSessionID,
+		PendingEnterSent:   typed.enterSent,
+		PendingEnterCount:  typed.enterCount,
+		PendingEnterAt:     typed.enterAt.Time(),
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {

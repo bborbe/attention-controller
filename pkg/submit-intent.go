@@ -49,12 +49,15 @@ type SubmitIntent struct {
 	LastEnterAt *libtime.DateTime `json:"last_enter_at,omitempty"`
 }
 
-// SubmitIntentSessionStore is the optional form of SubmitIntentStore that also
-// records which session's transcript the byte mark was read from. A store that
-// does not implement it keeps the old RecordSubmitIntent (the mark is then read
-// as the asker's own file).
-type SubmitIntentSessionStore interface {
-	RecordSubmitIntentSession(
+// SubmitIntentStore persists the submit-intent so a restart can read it.
+//
+// ⚠️ It is a narrow interface on purpose: the pane carrier needs only this, so a
+// delivery does not depend on the whole attention store.
+type SubmitIntentStore interface {
+	// RecordSubmitIntent writes the intent BEFORE the Enter. offsetSessionID is
+	// the session whose transcript file the byte mark was read from (empty for a
+	// pre-change mark, read as the asker's own file).
+	RecordSubmitIntent(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
@@ -62,30 +65,17 @@ type SubmitIntentSessionStore interface {
 		hasOffset bool,
 		offsetSessionID string,
 	) error
-}
-
-// SubmitIntentStore persists the submit-intent so a restart can read it.
-//
-// ⚠️ It is a narrow interface on purpose: the pane carrier needs only this, so a
-// delivery does not depend on the whole attention store.
-type SubmitIntentStore interface {
-	// RecordSubmitIntent writes the intent BEFORE the Enter.
-	RecordSubmitIntent(
-		ctx context.Context,
-		itemID ItemID,
-		line string,
-		offset int64,
-		hasOffset bool,
-	) error
 	// RecordSubmitIntentEnter marks the intent as having sent an Enter for its
 	// line, keeping "typed" and "Enter sent" apart in the durable record. It
-	// creates the intent when none is recorded yet.
+	// creates the intent when none is recorded yet. offsetSessionID is the
+	// session whose transcript file the byte mark was read from.
 	RecordSubmitIntentEnter(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 	// SubmitIntent reads the intent, or nil when none is recorded.
 	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
