@@ -151,7 +151,7 @@ var _ = Describe("a restart after submit, before the record (SC11)", func() {
 				AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
 			}
 			line := carrier.renderLine(seed, "allow", false)
-			Expect(store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true)).To(Succeed())
+			Expect(store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true, "")).To(Succeed())
 
 			// Evidence absent: the transcript does not hold the line (holdsAny unset).
 			Expect(job.DeliverOnce(ctx)).To(Succeed())

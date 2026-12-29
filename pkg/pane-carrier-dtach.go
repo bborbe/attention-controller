@@ -261,8 +261,11 @@ func (c *paneCarrier) dtachSubmitOwnLine(
 	}
 	delivery.PendingLine = line
 	if !delivery.HasPendingAt {
+		mark := c.transcriptMark(delivery.SessionID)
 		delivery.PendingAt = 0
 		delivery.HasPendingAt = true
+		delivery.PendingAtSessionID = mark.SessionID
+		delivery.PendingAtTime = c.currentTime()
 	}
 	verdict, why := c.dtachSubmit(ctx, delivery, socket, line, bare)
 	if verdict != DeliveryOK {
@@ -314,10 +317,19 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 			" no longer holds the typed line and the transcript does not show it — " +
 			"delivery uncertain"
 	}
-	if nowAt, known := c.transcripts.Offset(delivery.SessionID); known &&
-		delivery.HasPendingAt && nowAt-delivery.PendingAt < transcriptLagBytes {
+	if c.transcriptBehind(delivery) {
 		return DeliveryRetry, "dtach session " + short +
 			" composer empty; transcript still behind — waiting"
+	}
+	if c.markMoved(delivery) {
+		// Past the bound: the session continued after the typed line and the
+		// continued transcript does not show it. Drop the per-pane record so the
+		// next answer goes through; the marker stays, so this line is never typed
+		// again.
+		c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
+		return DeliveryRetry, "dtach session " + short +
+			" the session continued after the typed line and the continued transcript " +
+			"does not show it — delivery uncertain"
 	}
 	delivery.clearPending()
 	return "", ""
@@ -503,10 +515,13 @@ func (c *paneCarrier) dtachSend(
 		return DeliveryRetry, "dtach session " + short +
 			" changed before the text — no socket write sent"
 	}
-	markAt, markOK := c.transcripts.Offset(delivery.SessionID)
+	mark := c.transcriptMark(delivery.SessionID)
+	markAt, markOK := mark.Offset, mark.HasOffset
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	delivery.PendingAtSessionID = mark.SessionID
+	delivery.PendingAtTime = c.currentTime()
 	delivery.PendingEnterSent = false
 	delivery.PendingEnterCount = 0
 	delivery.PendingEnterAt = time.Time{}
@@ -515,6 +530,7 @@ func (c *paneCarrier) dtachSend(
 	// no intent loses the evidence of whether Enter was sent if the process dies.
 	if err := c.recordBeforeTyping(ctx, dtachTypedKey(delivery.SessionID), typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		atSessionID: mark.SessionID, atTime: c.currentTime(),
 		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
 	}); err != nil {
 		delivery.clearPending()
@@ -767,16 +783,18 @@ func (c *paneCarrier) dtachSubmitStranded(
 		}
 	}
 	leftover := &PaneDelivery{
-		SessionID:         typed.sessionID,
-		StoreItemID:       storeItemID,
-		AnswerID:          typed.answerID,
-		AnswerStamp:       answerStamp,
-		PendingLine:       typed.line,
-		PendingAt:         typed.at,
-		HasPendingAt:      typed.hasAt,
-		PendingEnterSent:  typed.enterSent,
-		PendingEnterCount: typed.enterCount,
-		PendingEnterAt:    typed.enterAt.Time(),
+		SessionID:          typed.sessionID,
+		StoreItemID:        storeItemID,
+		AnswerID:           typed.answerID,
+		AnswerStamp:        answerStamp,
+		PendingLine:        typed.line,
+		PendingAt:          typed.at,
+		HasPendingAt:       typed.hasAt,
+		PendingAtSessionID: typed.atSessionID,
+		PendingAtTime:      typed.atTime,
+		PendingEnterSent:   typed.enterSent,
+		PendingEnterCount:  typed.enterCount,
+		PendingEnterAt:     typed.enterAt.Time(),
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {

@@ -56,21 +56,33 @@ type transcriptChain struct {
 	Clear bool
 }
 
+// transcriptProofMark is a transcript byte offset and the session id of the
+// file it was read from. A byte offset belongs to one file: it is never applied
+// to a different session's transcript.
+type transcriptProofMark struct {
+	SessionID string
+	Offset    int64
+	HasOffset bool
+}
+
 // continuationProofReader is the optional transcript read the delivery proof
 // uses. It is separate from TranscriptReader so callers outside the delivery
 // proof (question-ended, the compact trio, the notice cutoff) keep the
 // unchanged single-transcript behaviour, and so test fakes that do not
-// implement it fall back to HoldsLine/PollAnswered.
+// implement it fall back to HoldsLine/PollAnswered/Offset.
 type continuationProofReader interface {
 	// HoldsLineAcrossContinuation reports whether the proof holds line in the
 	// asker's transcript or any session that continued it. The byte mark
-	// (`since`) belongs to the asker's own transcript; a continued transcript is
-	// scanned from its time floor: the continuation time for a continued
-	// transcript, and never before notBefore (the answer time).
+	// (`since`, read from the file of `sinceSessionID`; an empty sinceSessionID
+	// is a pre-change mark belonging to the asker's own file) applies only to
+	// that file. Every other segment is scanned from its time floor: the
+	// continuation time for a continued transcript, and never before notBefore
+	// (the answer time).
 	HoldsLineAcrossContinuation(
 		sessionID string,
 		line string,
 		since *int64,
+		sinceSessionID string,
 		notBefore time.Time,
 	) bool
 
@@ -79,6 +91,10 @@ type continuationProofReader interface {
 	// recorded at or after since (and, in a continued transcript, at or after
 	// its continuation time).
 	PollAnsweredAcrossContinuation(sessionID string, itemID string, since time.Time) bool
+
+	// OffsetAcrossContinuation returns the byte mark of the NEWEST transcript in
+	// the chain and the session id whose file it was read from.
+	OffsetAcrossContinuation(sessionID string) (transcriptProofMark, bool)
 }
 
 // continuationChainReader is the optional chain read for callers that need the
@@ -101,12 +117,30 @@ func holdsLineAcrossContinuation(
 	sessionID string,
 	line string,
 	since *int64,
+	sinceSessionID string,
 	notBefore time.Time,
 ) bool {
 	if r, ok := reader.(continuationProofReader); ok {
-		return r.HoldsLineAcrossContinuation(sessionID, line, since, notBefore)
+		return r.HoldsLineAcrossContinuation(sessionID, line, since, sinceSessionID, notBefore)
 	}
 	return reader.HoldsLine(sessionID, line, since)
+}
+
+// transcriptMarkFor returns the byte mark of the newest transcript in the
+// chain, with the session id of the file it was read from.
+func transcriptMarkFor(reader TranscriptReader, sessionID string) transcriptProofMark {
+	if r, ok := reader.(continuationProofReader); ok {
+		mark, ok := r.OffsetAcrossContinuation(sessionID)
+		if !ok {
+			return transcriptProofMark{}
+		}
+		return mark
+	}
+	offset, ok := reader.Offset(sessionID)
+	if !ok {
+		return transcriptProofMark{}
+	}
+	return transcriptProofMark{SessionID: sessionID, Offset: offset, HasOffset: true}
 }
 
 // continuationChain resolves the asker's session and every session that
@@ -307,36 +341,54 @@ func (r *transcriptReader) HoldsLineAcrossContinuation(
 	sessionID string,
 	line string,
 	since *int64,
+	sinceSessionID string,
 	notBefore time.Time,
 ) bool {
 	chain := r.continuationChain(sessionID)
+	markSession := sinceSessionID
+	if markSession == "" {
+		// A pre-change mark has no session id: it was read from the asker's own
+		// file.
+		markSession = sessionID
+	}
 	for i, seg := range chain.Segments {
-		if r.holdsLineInSegment(seg, i, line, since, notBefore) {
+		if r.holdsLineInSegment(seg, i, line, since, markSession, notBefore) {
 			return true
 		}
 	}
 	return false
 }
 
-// holdsLineInSegment checks one transcript segment. The byte mark belongs to the
-// asker's own transcript; a continued transcript is read from its time floor
-// (the continuation time, and never before notBefore).
+// holdsLineInSegment checks one transcript segment. A positive byte mark applies
+// only to the file of the session it was read from; every other segment is read
+// from its time floor (the continuation time, and never before notBefore).
 func (r *transcriptReader) holdsLineInSegment(
 	seg transcriptSegment,
 	index int,
 	line string,
 	since *int64,
+	markSession string,
 	notBefore time.Time,
 ) bool {
 	if seg.Path == "" {
 		return false
 	}
+	if since != nil && *since > 0 && seg.SessionID == markSession {
+		// The byte mark belongs to this file only.
+		return r.holdsLineAt(seg.Path, line, since)
+	}
 	if index == 0 {
 		// ⚠️ The asker's own transcript keeps its unchanged read: the byte mark
-		// (positive, or zero for the wide tail) or the narrow tail when since is
-		// nil, with NO timestamp floor. A mid-turn delivery can be recorded in a
-		// record with no timestamp at all (api-request-blob), and a floor would
-		// reject it — hiding a delivery that already landed and re-typing it.
+		// (zero for the wide tail) or the narrow tail when since is nil, with NO
+		// timestamp floor. A mid-turn delivery can be recorded in a record with
+		// no timestamp at all (api-request-blob), and a floor would reject it —
+		// hiding a delivery that already landed and re-typing it.
+		// ⚠️ A POSITIVE mark that belongs to ANOTHER session's file (the guard
+		// above did not take it) must not be applied to this file: the asker's
+		// transcript is read from its tail instead.
+		if since != nil && *since > 0 {
+			return r.holdsLineAt(seg.Path, line, nil)
+		}
 		return r.holdsLineAt(seg.Path, line, since)
 	}
 	floor := notBefore
@@ -429,6 +481,26 @@ func transcriptRecordTimestamp(chunk string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return ts, true
+}
+
+// OffsetAcrossContinuation implements continuationProofReader: the byte mark of
+// the NEWEST transcript in the chain, with the session id whose file it is.
+func (r *transcriptReader) OffsetAcrossContinuation(
+	sessionID string,
+) (transcriptProofMark, bool) {
+	chain := r.continuationChain(sessionID)
+	if len(chain.Segments) == 0 {
+		return transcriptProofMark{}, false
+	}
+	seg := chain.Segments[len(chain.Segments)-1]
+	if seg.Path == "" {
+		return transcriptProofMark{}, false
+	}
+	info, err := os.Stat(seg.Path)
+	if err != nil {
+		return transcriptProofMark{}, false
+	}
+	return transcriptProofMark{SessionID: seg.SessionID, Offset: info.Size(), HasOffset: true}, true
 }
 
 // PollAnsweredAcrossContinuation implements continuationProofReader.

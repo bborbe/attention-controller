@@ -30,7 +30,13 @@ func (c *paneCarrier) recordBeforeTyping(ctx context.Context, key int, typed typ
 		return c.rememberTypedStrict(ctx, key, typed)
 	}
 	if err := c.recordSubmitIntent(
-		ctx, &PaneDelivery{StoreItemID: typed.storeItemID}, typed.line, typed.at, typed.hasAt,
+		ctx,
+		&PaneDelivery{
+			StoreItemID:        typed.storeItemID,
+			PendingAtSessionID: typed.atSessionID,
+			PendingAtTime:      typed.atTime,
+		},
+		typed.line, typed.at, typed.hasAt, typed.atSessionID,
 	); err != nil {
 		return err
 	}
@@ -79,6 +85,8 @@ func (c *paneCarrier) restoreTypedMarker(delivery *PaneDelivery, key int, line s
 	delivery.PendingLine = line
 	delivery.PendingAt = typed.at
 	delivery.HasPendingAt = typed.hasAt
+	delivery.PendingAtSessionID = typed.atSessionID
+	delivery.PendingAtTime = typed.atTime
 	delivery.PendingEnterSent = typed.enterSent
 	delivery.PendingEnterCount = typed.enterCount
 	delivery.PendingEnterAt = typed.enterAt.Time()

@@ -12,9 +12,11 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -37,6 +39,7 @@ func (f *fakeSubmitIntents) RecordSubmitIntent(
 	_ string,
 	_ int64,
 	_ bool,
+	_ string,
 ) error {
 	if f.recordErr != nil {
 		return f.recordErr
@@ -51,6 +54,7 @@ func (f *fakeSubmitIntents) RecordSubmitIntentEnter(
 	_ string,
 	_ int64,
 	_ bool,
+	_ string,
 ) error {
 	if f.enterErr != nil {
 		return f.enterErr
@@ -172,7 +176,7 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
 		// RecordSubmitIntent writes the same shape the old version wrote: the
 		// enter_sent fields are omitempty and absent.
-		Expect(store.RecordSubmitIntent(ctx, id, line, 50, true)).To(Succeed())
+		Expect(store.RecordSubmitIntent(ctx, id, line, 50, true, "")).To(Succeed())
 		intent, err := store.SubmitIntent(ctx, id)
 		Expect(err).To(BeNil())
 		Expect(intent).NotTo(BeNil())
@@ -199,7 +203,7 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		const id = ItemID("abcdef0123456789")
 		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
 
-		Expect(store.RecordSubmitIntent(ctx, id, line, 50, true)).To(Succeed())
+		Expect(store.RecordSubmitIntent(ctx, id, line, 50, true, "")).To(Succeed())
 		intent, err := store.SubmitIntent(ctx, id)
 		Expect(err).To(BeNil())
 		Expect(intent).NotTo(BeNil())
@@ -207,7 +211,7 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		Expect(intent.EntersSent).To(BeZero())
 		Expect(intent.LastEnterAt).To(BeNil())
 
-		Expect(store.RecordSubmitIntentEnter(ctx, id, "", 0, false)).To(Succeed())
+		Expect(store.RecordSubmitIntentEnter(ctx, id, "", 0, false, "")).To(Succeed())
 		intent, err = store.SubmitIntent(ctx, id)
 		Expect(err).To(BeNil())
 		Expect(intent.EnterSent).To(BeTrue())
@@ -215,10 +219,175 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		Expect(intent.LastEnterAt).NotTo(BeNil())
 		Expect(intent.Line).To(Equal(line), "the typed line is kept")
 
-		Expect(store.RecordSubmitIntentEnter(ctx, id, "", 0, false)).To(Succeed())
+		Expect(store.RecordSubmitIntentEnter(ctx, id, "", 0, false, "")).To(Succeed())
 		intent, err = store.SubmitIntent(ctx, id)
 		Expect(err).To(BeNil())
 		Expect(intent.EntersSent).To(Equal(2))
+	})
+
+	It("records the byte mark's session id, and a pre-change record leaves it empty", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		store := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		const id = ItemID("abcdef0123456789")
+		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+		// A pre-change record carries no offset session id: it reads as the
+		// asker's own file.
+		Expect(store.RecordSubmitIntent(ctx, id, line, 50, true, "")).To(Succeed())
+		intent, err := store.SubmitIntent(ctx, id)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil())
+		Expect(intent.OffsetSessionID).To(BeEmpty())
+
+		const cont = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+		Expect(store.RecordSubmitIntent(ctx, id, line, 70, true, cont)).To(Succeed())
+		intent, err = store.SubmitIntent(ctx, id)
+		Expect(err).To(BeNil())
+		Expect(intent.OffsetSessionID).To(Equal(cont))
+		Expect(intent.Offset).To(Equal(int64(70)))
+	})
+
+	It(
+		"reads both record forms: an old record without offset_session_id and a new one with it",
+		func() {
+			ctx := context.Background()
+			db, err := libboltkv.OpenTemp(ctx)
+			Expect(err).To(BeNil())
+			DeferCleanup(func() {
+				Expect(db.Close()).To(BeNil())
+			})
+			store := NewAttentionStore(
+				db,
+				NewItemIDGenerator(),
+				crashLiveChecker{},
+				libtime.NewCurrentDateTime(),
+				libtime.Duration(15*60*1e9),
+			)
+			const id = ItemID("abcdef0123456789")
+			const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+
+			// An old record: the JSON a pre-change store left (no offset_session_id).
+			rawStore := libkv.NewStoreTx[string, json.RawMessage](submitIntentBucketName)
+			oldJSON := json.RawMessage(
+				`{"line":"` + line + `","offset":50,"has_offset":true,"recorded_at":"2026-12-29T11:00:00Z"}`,
+			)
+			Expect(db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+				return rawStore.Add(ctx, tx, id.String(), oldJSON)
+			})).To(Succeed())
+
+			intent, err := store.SubmitIntent(ctx, id)
+			Expect(err).To(BeNil())
+			Expect(intent).NotTo(BeNil())
+			Expect(
+				intent.OffsetSessionID,
+			).To(BeEmpty(), "an old record reads as the asker's own file")
+			Expect(intent.Offset).To(Equal(int64(50)))
+			Expect(intent.Line).To(Equal(line))
+
+			// A new record carries the field; a pre-change reader (a struct without
+			// it) still decodes it, because JSON ignores an unknown key.
+			Expect(store.RecordSubmitIntent(
+				ctx, id, line, 70, true, "66666666-7777-8888-9999-aaaaaaaaaaaa",
+			)).To(Succeed())
+			var oldShape struct {
+				Line      string `json:"line"`
+				Offset    int64  `json:"offset"`
+				HasOffset bool   `json:"has_offset"`
+			}
+			Expect(db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+				raw, err := rawStore.Get(ctx, tx, id.String())
+				if err != nil {
+					return err
+				}
+				return json.Unmarshal(*raw, &oldShape)
+			})).To(Succeed())
+			Expect(oldShape.Line).To(Equal(line))
+			Expect(oldShape.Offset).To(Equal(int64(70)))
+		},
+	)
+
+	It(
+		"keeps a legacy intent's offset and empty session id when an Enter is recorded with another session id",
+		func() {
+			ctx := context.Background()
+			db, err := libboltkv.OpenTemp(ctx)
+			Expect(err).To(BeNil())
+			DeferCleanup(func() {
+				Expect(db.Close()).To(BeNil())
+			})
+			store := NewAttentionStore(
+				db,
+				NewItemIDGenerator(),
+				crashLiveChecker{},
+				libtime.NewCurrentDateTime(),
+				libtime.Duration(15*60*1e9),
+			)
+			const id = ItemID("abcdef0123456789")
+			const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+			// A legacy intent: offset recorded, session id empty (the asker's own file).
+			Expect(store.RecordSubmitIntent(ctx, id, line, 50, true, "")).To(Succeed())
+			// An Enter recorded later with a different session id must not pair the
+			// old offset with the new session's file: offset and id stay unchanged.
+			Expect(store.RecordSubmitIntentEnter(
+				ctx, id, line, 90, true, "66666666-7777-8888-9999-aaaaaaaaaaaa",
+			)).To(Succeed())
+			intent, err := store.SubmitIntent(ctx, id)
+			Expect(err).To(BeNil())
+			Expect(intent).NotTo(BeNil())
+			Expect(intent.Offset).To(Equal(int64(50)))
+			Expect(intent.OffsetSessionID).To(BeEmpty())
+			Expect(intent.EnterSent).To(BeTrue())
+		},
+	)
+
+	It("carries the byte mark's session id through the production store chain", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		rawStore := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		// The chain the factory builds: raw -> notifying -> emitting.
+		chain := NewEmittingAttentionStore(
+			NewNotifyingAttentionStore(rawStore, NewAttentionChangeNotifier()),
+			nil,
+			libtime.NewCurrentDateTime(),
+		)
+		const id = ItemID("abcdef0123456789")
+		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+		const cont = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+		Expect(chain.RecordSubmitIntent(ctx, id, line, 70, true, cont)).To(Succeed())
+
+		// A fresh store on the same database (a restart) reads the same session id.
+		reopened := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		intent, err := reopened.SubmitIntent(ctx, id)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil())
+		Expect(intent.OffsetSessionID).To(Equal(cont))
+		Expect(intent.Offset).To(Equal(int64(70)))
 	})
 
 	It("creates the intent when none is recorded yet", func() {
@@ -238,7 +407,7 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		const id = ItemID("abcdef0123456789")
 		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
 
-		Expect(store.RecordSubmitIntentEnter(ctx, id, line, 50, true)).To(Succeed())
+		Expect(store.RecordSubmitIntentEnter(ctx, id, line, 50, true, "")).To(Succeed())
 		intent, err := store.SubmitIntent(ctx, id)
 		Expect(err).To(BeNil())
 		Expect(intent).NotTo(BeNil())
@@ -264,7 +433,7 @@ var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
 		)
 		Expect(db.Close()).To(Succeed())
 		Expect(store.RecordSubmitIntentEnter(
-			ctx, ItemID("abcdef0123456789"), "line", 50, true,
+			ctx, ItemID("abcdef0123456789"), "line", 50, true, "",
 		)).NotTo(Succeed())
 	})
 })

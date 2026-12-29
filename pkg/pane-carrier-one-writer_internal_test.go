@@ -132,6 +132,14 @@ func (t *sharedTranscript) HoldsLine(sessionID, line string, since *int64) bool 
 	return false
 }
 
+// HoldsLineAcrossContinuation keeps the shared transcript's own proof on the
+// continuation path: the embedded fake would otherwise answer from its maps.
+func (t *sharedTranscript) HoldsLineAcrossContinuation(
+	sessionID, line string, since *int64, _ string, _ time.Time,
+) bool {
+	return t.HoldsLine(sessionID, line, since)
+}
+
 // meet returns a hook that holds the first caller until a second caller arrives,
 // or until peerDone reports that the second delivery returned without writing.
 func meet(peerDone <-chan struct{}) func() {

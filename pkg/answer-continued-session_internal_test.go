@@ -11,18 +11,28 @@ import (
 	"time"
 )
 
+// testHelper is the part of *testing.T the continuation specs use, so both a
+// plain Go test and GinkgoT() can pass themselves.
+type testHelper interface {
+	Helper()
+	Fatal(args ...interface{})
+	Fatalf(format string, args ...interface{})
+}
+
 // carrierForContinuation builds a fake pane writer with one pane holding the
 // asker's session on a dtach-like tty and an empty composer.
 func carrierForContinuation(
-	t *testing.T,
+	t testHelper,
 	root string,
 	session string,
 	pane int,
 ) (*fakePaneWriter, *paneCarrier) {
 	t.Helper()
 	writer := &fakePaneWriter{
-		sessionTTY:   map[string]string{session: "/dev/ttys099"},
-		entries:      map[string]SessionEntry{session: {SessionID: session, PID: 4242, Entrypoint: "cli"}},
+		sessionTTY: map[string]string{session: "/dev/ttys099"},
+		entries: map[string]SessionEntry{
+			session: {SessionID: session, PID: 4242, Entrypoint: "cli"},
+		},
 		panes:        map[int]Pane{pane: {PaneID: pane, TTYName: "/dev/ttys099"}},
 		composer:     map[int]ComposerState{pane: ComposerEmpty},
 		composerLine: map[int]string{},
@@ -53,7 +63,12 @@ func TestAnswerProvenInContinuedSessionIsConfirmedAndTypedOnce(t *testing.T) {
 	answerAt := time.Date(2026, 12, 29, 11, 25, 30, 0, time.UTC)
 	t0 := time.Date(2026, 12, 29, 11, 24, 24, 0, time.UTC)
 	writeTranscriptFile(t, root, asker, continuationLine(t0, asker, cont))
-	contPath := writeTranscriptFile(t, root, cont, timedUserLine(t0.Add(-30*time.Minute), "copied history"))
+	contPath := writeTranscriptFile(
+		t,
+		root,
+		cont,
+		timedUserLine(t0.Add(-30*time.Minute), "copied history"),
+	)
 
 	writer, carrier := carrierForContinuation(t, root, asker, pane)
 	delivery := &PaneDelivery{
@@ -73,7 +88,11 @@ func TestAnswerProvenInContinuedSessionIsConfirmedAndTypedOnce(t *testing.T) {
 	verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 
 	if verdict != DeliveryOK || !strings.Contains(reason, "submitted") {
-		t.Fatalf("verdict=%s reason=%q, want delivered on the continued session's transcript", verdict, reason)
+		t.Fatalf(
+			"verdict=%s reason=%q, want delivered on the continued session's transcript",
+			verdict,
+			reason,
+		)
 	}
 	if got := nonEnterSends(writer.sent); got != 1 {
 		t.Fatalf("typed the answer %d times, want exactly 1", got)
@@ -147,9 +166,16 @@ func TestAnswerAlreadyInContinuedTranscriptIsNotTypedASecondTime(t *testing.T) {
 	verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 
 	if verdict != DeliveryOK || !strings.Contains(reason, "already delivered") {
-		t.Fatalf("verdict=%s reason=%q, want already delivered from the continued transcript", verdict, reason)
+		t.Fatalf(
+			"verdict=%s reason=%q, want already delivered from the continued transcript",
+			verdict,
+			reason,
+		)
 	}
 	if got := nonEnterSends(writer.sent); got != 0 {
-		t.Fatalf("typed the answer %d times although the continued transcript holds it, want 0", got)
+		t.Fatalf(
+			"typed the answer %d times although the continued transcript holds it, want 0",
+			got,
+		)
 	}
 }
