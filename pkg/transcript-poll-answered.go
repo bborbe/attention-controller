@@ -153,10 +153,20 @@ func transcriptHoldsAnsweredLine(text string) bool {
 	return false
 }
 
-// pollItemIDPattern matches `poll <id>`: the word `poll`, whitespace, an
-// optional quote, and a full 32-character hex item id. The trailing boundary
-// rejects a longer token — a prefix of another id is not a poll of this one.
-var pollItemIDPattern = regexp.MustCompile(`\bpoll\s+["']?([0-9a-fA-F]{32})\b`)
+// pollCallPattern matches one `poll` call and its argument token: the word
+// `poll`, whitespace, then the next token up to whitespace or a shell
+// separator. The argument may be a literal id, a quoted string or a variable.
+var pollCallPattern = regexp.MustCompile(`\bpoll\s+([^\s;|&)]+)`)
+
+// commandSegmentSeparator splits a command line into its simple commands.
+var commandSegmentSeparator = regexp.MustCompile(`[;\n]|&&|\|\||\|`)
+
+// pollMentionCommands are command words whose arguments only MENTION a poll
+// (print or search the text) instead of running one.
+var pollMentionCommands = map[string]bool{
+	"echo": true, "printf": true, "grep": true, "egrep": true, "fgrep": true,
+	"rg": true, "cat": true, "head": true, "tail": true, "sed": true, "awk": true,
+}
 
 // transcriptPollCommandNames reports whether a Bash tool_use input ran an
 // attention-ask poll of itemID.
@@ -175,31 +185,70 @@ func transcriptPollCommandNames(input json.RawMessage, itemID string) bool {
 // without a path), the Python script (`attention-ask.py`), inside a wrapper or
 // a longer command line, or through a variable holding the script path.
 //
-// ⚠️ Strict where it counts: the command must invoke attention-ask at all, the
-// poll must name the FULL 32-character item id, and a command that polls
-// several distinct item ids cannot be tied to this one, so it counts for none.
+// ⚠️ Strict where it counts: the command must invoke attention-ask at all, and
+// EVERY attention-ask poll call in the command must name literally this item
+// id — the full 32-character id, never a variable, never another id. One call
+// the command cannot tie to this id (a loop over ids, `poll "$B"`) makes the
+// whole command count for no card, because the result's ANSWERED line cannot
+// be attributed to a call. A segment whose command word only mentions a poll
+// (echo, grep, …) is not a call.
 func commandPollsItem(command string, itemID string) bool {
 	if itemID == "" || !strings.Contains(command, "attention-ask") {
 		return false
 	}
-	ids := polledItemIDs(command)
-	if len(ids) != 1 {
+	calls := commandPollCalls(command)
+	if len(calls) == 0 {
 		return false
 	}
-	return ids[0] == strings.ToLower(itemID)
+	want := strings.ToLower(itemID)
+	for _, arg := range calls {
+		if pollArgItemID(arg) != want {
+			return false
+		}
+	}
+	return true
 }
 
-// polledItemIDs returns the distinct item ids the command polls.
-func polledItemIDs(command string) []string {
-	seen := map[string]struct{}{}
-	ids := make([]string, 0, 1)
-	for _, match := range pollItemIDPattern.FindAllStringSubmatch(command, -1) {
-		id := strings.ToLower(match[1])
-		if _, ok := seen[id]; ok {
+// commandPollCalls returns the argument token of every attention-ask poll call
+// in command, skipping a segment whose command word only prints or searches a
+// mention of a poll.
+func commandPollCalls(command string) []string {
+	calls := make([]string, 0, 1)
+	for _, segment := range commandSegmentSeparator.Split(command, -1) {
+		if pollMentionSegment(segment) {
 			continue
 		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
+		for _, match := range pollCallPattern.FindAllStringSubmatch(segment, -1) {
+			calls = append(calls, match[1])
+		}
 	}
-	return ids
+	return calls
+}
+
+// pollArgItemID returns the lower-cased item id the poll argument names, or ""
+// when the argument is not a literal 32-character hex id (a variable, a quoted
+// variable, another word).
+func pollArgItemID(arg string) string {
+	literal := strings.Trim(arg, `"'`)
+	if len(literal) != 32 {
+		return ""
+	}
+	for _, r := range literal {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return ""
+		}
+	}
+	return strings.ToLower(literal)
+}
+
+// pollMentionSegment reports whether the segment's command word only prints or
+// searches text that mentions a poll rather than running one.
+func pollMentionSegment(segment string) bool {
+	for _, word := range strings.Fields(segment) {
+		if word == "do" || word == "then" || word == "else" || strings.Contains(word, "=") {
+			continue
+		}
+		return pollMentionCommands[strings.Trim(word, `"'()`)]
+	}
+	return false
 }

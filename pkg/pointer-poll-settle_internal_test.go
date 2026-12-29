@@ -182,6 +182,7 @@ var _ = Describe("transcriptPollAnswered", func() {
 	const (
 		itemID  = "bbbbbbbb111122223333444455556666"
 		otherID = "dddddddd111122223333444455556666"
+		thirdID = "eeeeeeee111122223333444455556666"
 	)
 	at := func(value string) time.Time {
 		parsed, err := time.Parse(time.RFC3339Nano, value)
@@ -366,6 +367,61 @@ var _ = Describe("transcriptPollAnswered", func() {
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
+	})
+
+	It("does not count a literal poll when the same command also polls other ids through a variable", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"attention-ask poll "+itemID+"; for c in "+otherID+" "+thirdID+
+					"; do attention-ask poll $c; done",
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "OPEN\\nANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
+			"a poll call whose argument is a variable cannot be tied to this id")
+	})
+
+	It("does not count a literal poll when the command also polls a quoted variable", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"attention-ask poll "+itemID+"; attention-ask poll \"$B\"",
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
+	})
+
+	It("counts the same id polled twice when the result holds ANSWERED", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"attention-ask poll "+itemID+"; attention-ask poll "+itemID,
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "OPEN\\nANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
+	})
+
+	It("does not count an echo that only mentions the poll", func() {
+		raw := lines(
+			toolUse("tool-1", "echo \"attention-ask poll "+itemID+"\"", "2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
+			"echo only mentions the poll text")
+	})
+
+	It("does not count a grep that only mentions the poll", func() {
+		raw := lines(
+			toolUse("tool-1", "grep -rn \"attention-ask poll "+itemID+"\" /tmp/notes", "2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
+			"grep only searches for the poll text")
 	})
 })
 
