@@ -26,25 +26,36 @@ const unrecordedLineMarker = "could not be recorded"
 // was typed at all. Its evidence is the typed-line record of the pane or session,
 // which must be stored first in the same way.
 func (c *paneCarrier) recordBeforeTyping(ctx context.Context, key int, typed typedLine) error {
-	if typed.storeItemID != "" {
-		if err := c.recordSubmitIntent(
-			ctx, &PaneDelivery{StoreItemID: typed.storeItemID}, typed.line, typed.at, typed.hasAt,
-		); err != nil {
-			return err
-		}
-	} else if c.typedLines != nil {
-		if err := c.typedLines.RecordTypedLine(ctx, key, PaneTypedLine{
-			SessionID: typed.sessionID,
-			Line:      typed.line,
-			Bare:      typed.bare,
-			At:        typed.at,
-			HasAt:     typed.hasAt,
-		}); err != nil {
-			glog.V(2).Infof("carrier=record-line-without-card key=%d error=%v", key, err)
-			return errors.Wrap(ctx, err, "record typed line failed")
-		}
+	if typed.storeItemID == "" {
+		return c.rememberTypedStrict(ctx, key, typed)
+	}
+	if err := c.recordSubmitIntent(
+		ctx, &PaneDelivery{StoreItemID: typed.storeItemID}, typed.line, typed.at, typed.hasAt,
+	); err != nil {
+		return err
 	}
 	c.rememberTyped(ctx, key, typed)
+	return nil
+}
+
+// rememberTypedStrict is rememberTyped for a line whose record is its only
+// evidence: when the store refuses it, the previous record stays and the caller
+// types nothing.
+//
+// ⚠️ One write with the earlier lines in it. A first write without them would lose
+// the lines a joined composer is recognised by if the process ended right after.
+func (c *paneCarrier) rememberTypedStrict(ctx context.Context, key int, typed typedLine) error {
+	c.typedMu.Lock()
+	defer c.typedMu.Unlock()
+	typed.earlier = earlierTypedLines(c.typed[key], typed.line)
+	if err := c.storeTyped(ctx, key, typed); err != nil {
+		glog.V(2).Infof("carrier=record-line-without-card key=%d error=%v", key, err)
+		return errors.Wrap(ctx, err, "record typed line failed")
+	}
+	if c.typed == nil {
+		c.typed = map[int]typedLine{}
+	}
+	c.typed[key] = typed
 	return nil
 }
 

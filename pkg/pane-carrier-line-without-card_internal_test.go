@@ -157,6 +157,38 @@ var _ = Describe("a line that belongs to no single card", func() {
 		Entry("dtach", false),
 	)
 
+	It("is recorded in one write that keeps the line typed before it", func() {
+		useRoute(true)
+		lines := &fakePaneTypedLineStore{}
+		carrier.typedLines = lines
+		carrier.rememberTyped(ctx, 7, typedLine{
+			sessionID: manager, line: "allow", storeItemID: "aaaaaaaaaaaaaaaa",
+		})
+		lines.recorded = nil
+
+		Expect(carrier.recordBeforeTyping(
+			ctx, 7, typedLine{sessionID: manager, line: line, bare: true},
+		)).To(Succeed())
+		Expect(lines.recorded).To(HaveLen(1))
+		Expect(lines.lines[7].Line).To(Equal(line))
+		Expect(lines.lines[7].Earlier).To(HaveLen(1))
+		Expect(lines.lines[7].Earlier[0].Line).To(Equal("allow"))
+	})
+
+	It("leaves the previous record in place when its own cannot be stored", func() {
+		useRoute(true)
+		lines := &fakePaneTypedLineStore{}
+		carrier.typedLines = lines
+		carrier.rememberTyped(ctx, 7, typedLine{sessionID: manager, line: "before", bare: true})
+		lines.err = context.DeadlineExceeded
+
+		Expect(carrier.recordBeforeTyping(
+			ctx, 7, typedLine{sessionID: manager, line: line, bare: true},
+		)).NotTo(Succeed())
+		Expect(carrier.typed[7].line).To(Equal("before"))
+		Expect(lines.lines[7].Line).To(Equal("before"))
+	})
+
 	It("reaches the manager as one wake for two cards", func() {
 		useRoute(true)
 		items := make([]Item, 0, 2)
