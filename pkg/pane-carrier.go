@@ -475,7 +475,7 @@ func (c *paneCarrier) typeIntoPane(
 	//   - the carrier's own per-pane record says it typed exactly this line into
 	//     this pane for this session (a wake line builds a fresh delivery every
 	//     pass, so it has no marker to match).
-	if c.transcripts.HoldsLine(delivery.SessionID, line, delivery.since()) {
+	if c.holdsLine(delivery, line, delivery.since()) {
 		delivery.clearPending()
 		return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 	}
@@ -583,7 +583,7 @@ func (c *paneCarrier) retypeGuard(
 			zero := int64(0)
 			since = &zero
 		}
-		if !bare && c.transcripts.HoldsLine(delivery.SessionID, line, since) {
+		if !bare && c.holdsLine(delivery, line, since) {
 			return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 		}
 		state := c.writer.ObserveComposer(ctx, pane)
@@ -592,7 +592,7 @@ func (c *paneCarrier) retypeGuard(
 		}
 		return "", ""
 	}
-	if c.transcripts.HoldsLine(delivery.SessionID, pending, delivery.since()) {
+	if c.holdsLine(delivery, pending, delivery.since()) {
 		delivery.clearPending()
 		return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 	}
@@ -1013,7 +1013,7 @@ func (c *paneCarrier) delivered(
 	if bare {
 		return c.writer.ComposerState(ctx, pane) == ComposerEmpty
 	}
-	return c.transcripts.HoldsLine(delivery.SessionID, line, delivery.since())
+	return c.holdsLine(delivery, line, delivery.since())
 }
 
 // resolveDeliveryPane returns the pane to deliver into.
@@ -1320,6 +1320,31 @@ func (d *PaneDelivery) clearPending() {
 	d.HasPendingAt = false
 	d.PendingEnterSent = false
 	d.PendingEnterProven = false
+}
+
+// notBefore returns the answer time the transcript proof must never read before.
+// Zero when the card carries no stamp (a pre-change answer).
+func (d *PaneDelivery) notBefore() time.Time {
+	if d.AnswerStamp == "" {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339, d.AnswerStamp)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
+// holdsLine proves the delivery's line against the transcript, following the
+// asker's `continued-in` chain to the live session. A continued transcript is
+// read only from its continuation time onward and never before the answer.
+func (c *paneCarrier) holdsLine(delivery *PaneDelivery, line string, since *int64) bool {
+	if reader, ok := c.transcripts.(continuationProofReader); ok {
+		return reader.HoldsLineAcrossContinuation(
+			delivery.SessionID, line, since, delivery.notBefore(),
+		)
+	}
+	return c.transcripts.HoldsLine(delivery.SessionID, line, since)
 }
 
 // Compile-time guard: the carrier must satisfy its own interface, and the
