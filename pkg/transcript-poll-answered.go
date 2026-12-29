@@ -34,6 +34,11 @@ func (r *transcriptReader) PollAnswered(
 	if path == "" {
 		return false
 	}
+	return r.pollAnsweredAt(path, itemID, since)
+}
+
+// pollAnsweredAt is PollAnswered against an ALREADY-RESOLVED transcript path.
+func (r *transcriptReader) pollAnsweredAt(path string, itemID string, since time.Time) bool {
 	readWindow := r.readWindow
 	if readWindow == nil {
 		readWindow = readTranscriptWindow

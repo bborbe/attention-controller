@@ -13,6 +13,7 @@ package pkg
 import (
 	"context"
 	"strings"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -139,7 +140,13 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	if item.AnsweredAt != nil && intent.RecordedAt.Time().Before(item.AnsweredAt.Time()) {
 		return false
 	}
-	if j.transcripts.HoldsLine(sessionID, intent.Line, submitIntentSince(intent)) {
+	if holdsLineAcrossContinuation(
+		j.transcripts,
+		sessionID,
+		intent.Line,
+		submitIntentSince(intent),
+		itemNotBefore(item),
+	) {
 		// ⚠️ FAIL CLOSED: the delivered outcome is recorded FIRST. Clearing the
 		// intent and settling before that write succeeded would let a failed write
 		// leave no delivered record while the intent is gone — the next cycle
@@ -393,6 +400,15 @@ func (j *attentionWatcherJob) submitIntentTranscriptBehind(
 		return true
 	}
 	return nowAt-intent.Offset < transcriptLagBytes
+}
+
+// itemNotBefore returns the answer time the transcript proof must never read
+// before; zero when the item carries no answered-at.
+func itemNotBefore(item Item) time.Time {
+	if item.AnsweredAt == nil {
+		return time.Time{}
+	}
+	return item.AnsweredAt.Time()
 }
 
 // submitIntentSince returns the byte mark the transcript check starts from.
