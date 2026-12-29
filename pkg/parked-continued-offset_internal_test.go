@@ -106,6 +106,8 @@ var _ = Describe("a byte mark on a delivery to a parked session's pane", func() 
 			atPrompt:     map[string]bool{newID: true},
 			pollAnswered: map[string]bool{},
 		}
+		realReader, ok := NewTranscriptReader(root).(*transcriptReader)
+		Expect(ok).To(BeTrue())
 		carrier := &paneCarrier{
 			writer: &parkedPaneWriter{
 				fakePaneWriter: base,
@@ -115,7 +117,7 @@ var _ = Describe("a byte mark on a delivery to a parked session's pane", func() 
 			},
 			transcripts: &parkedProofTranscript{
 				fakeTranscriptReader: fake,
-				real:                 NewTranscriptReader(root).(*transcriptReader),
+				real:                 realReader,
 			},
 			typedLines:      store,
 			submitWaitPolls: 2,
