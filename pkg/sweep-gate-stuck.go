@@ -26,6 +26,9 @@ type SweepGateBusy struct {
 //
 // Four gates, all required. The idle duration is the task page's own change
 // instant, because a write to the page is precisely what makes it changed.
+// When the task has a log file, the duration is the log file's change instant
+// (LogChangedAt) instead — a worker that logs to its log file never writes the
+// page, so the page's change instant would age the idle signal.
 //
 // ⚠️ The parked guard is the one WAITING carrier this function can see; it is here
 // so this body matches the plugin's `manager-predispatch.py`, which carries the
@@ -43,11 +46,15 @@ func SweepGateIdleStuck(task *SweepGateTask, now time.Time) bool {
 	if SweepGateOpenBoxCount(task.Met) < 1 {
 		return false
 	}
-	if task.UpdatedAt.IsZero() {
+	changedAt := task.UpdatedAt
+	if task.HasLog {
+		changedAt = task.LogChangedAt
+	}
+	if changedAt.IsZero() {
 		// No readable change instant is no age to measure — never an ancient page.
 		return false
 	}
-	return now.Sub(task.UpdatedAt) >= SweepGateStuckSeconds*time.Second
+	return now.Sub(changedAt) >= SweepGateStuckSeconds*time.Second
 }
 
 // SweepGateApplyStuck sets each row's Stuck flag and returns the busy map to

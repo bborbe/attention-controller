@@ -58,6 +58,7 @@ type sweepGateFakeClient struct {
 	topics       []vaultapi.TopicItem
 	tasks        []vaultapi.TaskItem
 	documents    map[string]vaultapi.TaskDocument
+	pages        map[string]vaultapi.PageDocument
 	getTaskCalls int
 	lastFilter   vaultapi.TaskFilter
 }
@@ -91,7 +92,34 @@ func (f *sweepGateFakeClient) GetPage(
 	_ string,
 	path string,
 ) (vaultapi.PageDocument, error) {
+	if page, ok := f.pages[path]; ok {
+		return page, nil
+	}
 	return vaultapi.PageDocument{Path: path}, nil
+}
+
+// sweepGateLogErrorClient fails GetPage and answers PageExists from its fields,
+// to pin the absent-vs-transient read distinction.
+type sweepGateLogErrorClient struct {
+	sweepGateFakeClient
+	exists    bool
+	existsErr error
+}
+
+func (c *sweepGateLogErrorClient) GetPage(
+	_ context.Context,
+	_ string,
+	_ string,
+) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{}, errors.New("vault-api unavailable")
+}
+
+func (c *sweepGateLogErrorClient) PageExists(
+	_ context.Context,
+	_ string,
+	_ string,
+) (bool, error) {
+	return c.exists, c.existsErr
 }
 
 var _ = Describe("sweep gate classifier port", func() {
@@ -118,6 +146,44 @@ var _ = Describe("sweep gate classifier port", func() {
 			Expect(SweepGateProgressHash("# Tasks\n\n- [ ] a\n")).To(Equal(
 				SweepGateProgressHash(""),
 			))
+		})
+	})
+
+	Describe("SweepGateLogProgressHash", func() {
+		It("a new log entry changes the hash and no new entry does not", func() {
+			before := SweepGateLogProgressHash(sweepGateTestLog(
+				"- 2026-12-11: filed\n- 2026-12-12: more\n",
+			))
+			same := SweepGateLogProgressHash(sweepGateTestLog(
+				"- 2026-12-11: filed\n- 2026-12-12: more\n",
+			))
+			after := SweepGateLogProgressHash(sweepGateTestLog(
+				"- 2026-12-11: filed\n- 2026-12-12: more\n- 2026-12-12: newest\n",
+			))
+			Expect(same).To(Equal(before))
+			Expect(after).ToNot(Equal(before))
+		})
+
+		It("hashes only the dated entries, so the log header is not part of the hash", func() {
+			entries := "- 2026-12-11: filed\n- 2026-12-12: more\n"
+			Expect(SweepGateLogProgressHash(sweepGateTestLog(entries))).To(Equal(
+				SweepGateProgressHash("# Progress\n\n" + entries),
+			))
+		})
+
+		It("keeps the hash across a bulk move — entries move verbatim to the log file", func() {
+			// Before the move the page's `# Progress` holds the entries; after the
+			// move the page section is empty and the log file holds the same
+			// entries. `vault-cli log move` appends each entry unchanged and
+			// removes it from the page, so the two hashes are equal and the
+			// migration counts as neither progress nor a stuck verdict.
+			entries := "- 2026-12-11: filed\n- 2026-12-12: more\n"
+			pageBefore := sweepGateFixture
+			Expect(SweepGateProgressHash(pageBefore)).To(Equal(
+				SweepGateLogProgressHash(sweepGateTestLog(entries)),
+			))
+			pageAfter := "# Progress\n\n# Tasks\n\n- [ ] a\n"
+			Expect(SweepGateProgressHash(pageAfter)).ToNot(Equal(SweepGateProgressHash(pageBefore)))
 		})
 	})
 
@@ -375,6 +441,83 @@ var _ = Describe("sweep gate classifier port", func() {
 			)
 			Expect(err).To(BeNil())
 			Expect(tracked).To(HaveLen(2))
+		})
+
+		It("reads the log file when one exists and falls back to the page when not", func() {
+			entries := "- 2026-12-11: filed\n- 2026-12-12: more\n"
+			client := &sweepGateFakeClient{
+				tasks: []vaultapi.TaskItem{
+					{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}},
+					{ID: "2", Title: "No Log", Goals: []string{"Some Goal"}},
+				},
+				documents: map[string]vaultapi.TaskDocument{
+					"1": {ID: "1", Body: "# Progress\n\n- old page entry\n"},
+					"2": {ID: "2", Body: sweepGateFixture},
+				},
+				pages: map[string]vaultapi.PageDocument{
+					SweepGateLogPath("With Log"): {
+						Path:    SweepGateLogPath("With Log"),
+						Content: sweepGateTestLog(entries),
+					},
+				},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(2))
+			// Sorted by name: "No Log" then "With Log".
+			Expect(tracked[0].Name).To(Equal("No Log"))
+			Expect(tracked[0].HasLog).To(BeFalse())
+			Expect(tracked[0].ProgressHash).To(Equal("62c631d60f791cf8"))
+			Expect(tracked[1].Name).To(Equal("With Log"))
+			Expect(tracked[1].HasLog).To(BeTrue())
+			Expect(tracked[1].ProgressHash).To(Equal(
+				SweepGateLogProgressHash(sweepGateTestLog(entries)),
+			))
+		})
+
+		It("returns the read error when the log file exists but could not be read", func() {
+			client := &sweepGateLogErrorClient{exists: true}
+			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.documents = map[string]vaultapi.TaskDocument{
+				"1": {ID: "1", Body: sweepGateFixture},
+			}
+
+			_, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).ToNot(BeNil())
+		})
+
+		It("treats an absent log file as no log file, not as a read failure", func() {
+			client := &sweepGateLogErrorClient{exists: false}
+			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.documents = map[string]vaultapi.TaskDocument{
+				"1": {ID: "1", Body: sweepGateFixture},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(1))
+			Expect(tracked[0].HasLog).To(BeFalse())
+			Expect(tracked[0].ProgressHash).To(Equal("62c631d60f791cf8"))
+		})
+
+		It("propagates an error when the log file's existence cannot be determined", func() {
+			client := &sweepGateLogErrorClient{existsErr: errors.New("vault-api unavailable")}
+			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.documents = map[string]vaultapi.TaskDocument{
+				"1": {ID: "1", Body: sweepGateFixture},
+			}
+
+			_, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).ToNot(BeNil())
 		})
 	})
 

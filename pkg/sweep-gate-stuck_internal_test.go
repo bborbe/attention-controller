@@ -59,6 +59,25 @@ var _ = Describe("sweep gate stuck rule", func() {
 			task.UpdatedAt = time.Time{}
 			Expect(SweepGateIdleStuck(task, now)).To(BeFalse())
 		})
+
+		It("measures the log file's change instant when the task has a log file", func() {
+			task := newTask()
+			task.HasLog = true
+			// The page is ancient, but the log just moved: not stuck.
+			task.LogChangedAt = now.Add(-1 * time.Minute)
+			Expect(SweepGateIdleStuck(task, now)).To(BeFalse())
+
+			// The log has not moved for 31 minutes: stuck.
+			task.LogChangedAt = now.Add(-31 * time.Minute)
+			Expect(SweepGateIdleStuck(task, now)).To(BeTrue())
+		})
+
+		It("keeps the page change instant when the task has no log file", func() {
+			task := newTask()
+			// A log clock from a log file that is gone must not be what is measured.
+			task.LogChangedAt = now.Add(-31 * time.Minute)
+			Expect(SweepGateIdleStuck(task, now)).To(BeTrue())
+		})
 	})
 
 	Describe("SweepGateApplyStuck", func() {
@@ -125,5 +144,44 @@ var _ = Describe("sweep gate stuck rule", func() {
 			SweepGateApplyStuck(tracked, registry, nil, now)
 			Expect(tracked[0].Stuck).To(BeFalse())
 		})
+
+		It("uses the log file's hash for the busy rule — a new entry resets the clock", func() {
+			before := SweepGateLogProgressHash(sweepGateTestLog("- 2026-12-12 — entry one\n"))
+			after := SweepGateLogProgressHash(sweepGateTestLog(
+				"- 2026-12-12 — entry one\n- 2026-12-12 — entry two\n",
+			))
+			Expect(after).ToNot(Equal(before))
+
+			tracked := []*SweepGateTask{task()}
+			tracked[0].HasLog = true
+			tracked[0].ProgressHash = after
+			busy := map[string]SweepGateBusy{
+				"Some Task": {Since: now.Add(-31 * time.Minute), Progress: before},
+			}
+
+			next := SweepGateApplyStuck(tracked, busyRegistry(), busy, now)
+			Expect(tracked[0].Stuck).To(BeFalse())
+			Expect(next["Some Task"].Since).To(Equal(now))
+			Expect(next["Some Task"].Progress).To(Equal(after))
+		})
+
+		It("flags a busy session whose log file has not moved for 31 minutes", func() {
+			hash := SweepGateLogProgressHash(sweepGateTestLog("- 2026-12-12 — entry one\n"))
+			tracked := []*SweepGateTask{task()}
+			tracked[0].HasLog = true
+			tracked[0].ProgressHash = hash
+			busy := map[string]SweepGateBusy{
+				"Some Task": {Since: now.Add(-31 * time.Minute), Progress: hash},
+			}
+
+			SweepGateApplyStuck(tracked, busyRegistry(), busy, now)
+			Expect(tracked[0].Stuck).To(BeTrue())
+		})
 	})
 })
+
+// sweepGateTestLog renders a log file's content as vault-cli log append writes
+// it: the log frontmatter followed by the dated entries.
+func sweepGateTestLog(entries string) string {
+	return "---\npage_type: log\n---\n\n" + entries
+}
