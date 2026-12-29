@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.188.1
 
 - fix: **a question or held card whose session continued under a new id is not treated as gone while the new id is live, and an unclear continuation chain keeps the question open instead of closing it as ended.** The question-ended check and the held-card ended-wait check (`askingSessionGone`) now share one rule: a session that is not live counts as gone only when its continuation chain is clear and the newest id in it is also not live. A dead asking session whose transcript ends in a `continued-in` chain that cannot be followed unambiguously — a loop, a missing or unreadable continued transcript, several successors — is not provable, so the question stays open, no ended wait starts and nothing is redirected; the card's normal expiry (`classifyForRead`/`isExpired`, `pkg/attention-store-impl.go`) is the upper limit. A dead session with no continuation is still ended, and a continued session whose new id is live is not gone. The question reconcile job takes a transcript reader (`WithQuestionReconcileTranscripts`, wired in `question_reconcile_wiring.go`) so the ended-wait check follows the chain. Tests: `pkg/question-continued-session_internal_test.go` (loop, missing continued transcript, several successors keep the question open; really-ended control), `pkg/continuation-gone_internal_test.go` (the reconcile job and the gone-held-card list do not treat a continued session as gone while the new id is live or the chain is unclear; really-ended control). Task: 36697cc3-521b-4c38-8733-7d388cc30c9c
 
