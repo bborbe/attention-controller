@@ -236,7 +236,7 @@ func (m *questionScreenMatcher) tabStripTabs(strip string) []string {
 	fields := m.tabStripFields(strip)
 	tabs := make([]string, 0, len(fields))
 	for i, field := range fields {
-		label := normalizeMenuLabel(field)
+		label := normalizeMenuLabel(strings.Trim(field, " ←→☐✔✓☑"))
 		if label == "" {
 			continue
 		}
@@ -251,11 +251,19 @@ func (m *questionScreenMatcher) tabStripTabs(strip string) []string {
 	return tabs
 }
 
-// tabStripFields splits the strip into its drawn fields: on the box and arrow
-// glyphs when the strip carries them, else on runs of two or more spaces.
+// tabStripFields splits the strip into its drawn fields. The live 2.1.358
+// strip starts with the "Ask" label and separates its tabs with wide gaps; an
+// answered tab carries a trailing check mark ("Ask  Run2A ✔   Run2B   Submit"),
+// which is trimmed off the field rather than splitting it. The older glyph
+// layout ("← ☐ Color ☐ Size ✔ Submit →") separates its tabs with box and arrow
+// glyphs.
 func (m *questionScreenMatcher) tabStripFields(strip string) []string {
-	if strings.ContainsAny(strip, "←→☐✔✓☑") {
-		return strings.FieldsFunc(strip, func(r rune) bool {
+	trimmed := strings.TrimSpace(strip)
+	if strings.HasPrefix(trimmed, "Ask") {
+		return splitTabStripGaps(trimmed)
+	}
+	if strings.ContainsAny(trimmed, "←→☐✔✓☑") {
+		return strings.FieldsFunc(trimmed, func(r rune) bool {
 			switch r {
 			case '←', '→', '☐', '✔', '✓', '☑':
 				return true
@@ -263,7 +271,7 @@ func (m *questionScreenMatcher) tabStripFields(strip string) []string {
 			return false
 		})
 	}
-	return splitTabStripGaps(strip)
+	return splitTabStripGaps(trimmed)
 }
 
 // splitTabStripGaps splits a glyph-less strip on runs of two or more spaces:

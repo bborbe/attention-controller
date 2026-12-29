@@ -129,6 +129,19 @@ var liveMultiQuestionSizeLines = []string{
 	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
 }
 
+var liveMultiQuestionSizeTickedLines = []string{
+	"  Ask  Run2A ✔   Run2B   Submit",
+	"",
+	"  TEST run 2 — pick a size?",
+	"  ❯ 1. TEST small",
+	"       probe option",
+	"    2. TEST large",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
 var liveMultiQuestionReviewLines = []string{
 	"  Review your answers",
 	"  1. Run2A: TEST green",
@@ -1050,5 +1063,30 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("shows no open menu"))
 		Expect(sent).To(BeEmpty())
+	})
+
+	It("parses a live strip whose answered tab carries a check mark", func() {
+		screen := ParseMenuScreen(liveMultiQuestionSizeTickedLines)
+		Expect(screen.Open).To(BeTrue())
+		Expect(screen.TabStrip).To(Equal("Ask  Run2A ✔   Run2B   Submit"))
+		Expect(screen.Question).To(Equal("TEST run 2 — pick a size?"))
+	})
+
+	It("delivers the second tab when the live strip marks the answered first tab", func() {
+		card := socketLiveMultiQuestionItem()
+		screens := []MenuScreen{
+			ParseMenuScreen(liveMultiQuestionColourLines),
+			ParseMenuScreen(liveMultiQuestionSizeTickedLines),
+			ParseMenuScreen(liveMultiQuestionReviewLines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"2", "2", "3"}))
 	})
 })
