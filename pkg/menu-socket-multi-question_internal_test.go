@@ -337,12 +337,16 @@ var live3CommaColourLines = []string{
 	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
 }
 
+// The live 2.1.358 review screen draws a multi-select label that contains a
+// comma in double quotes (`"TEST cheese, brie", TEST olives`), while a
+// single-select comma label is drawn as it is (`TEST red, blue`): measured
+// live on a two-question menu (pkg test fixture live5ReviewLines).
 var live3CommaReviewLines = []string{
 	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
 	"",
 	"  Run3A:          TEST red, blue",
 	"  Run3B:          TEST large",
-	"  TEST Long Tab:  TEST cheese, brie, TEST olives",
+	"  TEST Long Tab:  \"TEST cheese, brie\", TEST olives",
 	"",
 	"  ❯ 1. Submit answers",
 	"    2. Cancel",
@@ -355,7 +359,7 @@ var live3TwoCommaReviewLines = []string{
 	"",
 	"  Run3A:          TEST red, blue",
 	"  Run3B:          TEST large",
-	"  TEST Long Tab:  TEST cheese, brie, TEST ham, salami",
+	"  TEST Long Tab:  \"TEST cheese, brie\", \"TEST ham, salami\"",
 	"",
 	"  ❯ 1. Submit answers",
 	"    2. Cancel",
@@ -368,7 +372,7 @@ var live3ExtraCommaReviewLines = []string{
 	"",
 	"  Run3A:          TEST red, blue, TEST green",
 	"  Run3B:          TEST large",
-	"  TEST Long Tab:  TEST cheese, brie, TEST olives",
+	"  TEST Long Tab:  \"TEST cheese, brie\", TEST olives",
 	"",
 	"  ❯ 1. Submit answers",
 	"    2. Cancel",
@@ -454,6 +458,124 @@ var live3OptionRowReviewLines = []string{
 	"    3. Cancel",
 	"",
 	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+// live5ReviewLines is the real review screen captured live from Claude Code
+// 2.1.358 on 2026-12-29 for a two-question menu (Run5A single-select, "TEST
+// Long Tab" multi-select): the single-select answer "TEST green, light" is
+// drawn as it is, commas included, and the multi-select answer quotes the
+// label that contains a comma ("TEST cheese, aged") while the plain label
+// (TEST olives) stays unquoted.
+var live5ReviewLines = []string{
+	"  Ask  Run5A ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run5A:          TEST green, light",
+	"  TEST Long Tab:  \"TEST cheese, aged\", TEST olives",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+// live5ShadeLines is the real first screen captured live for the same menu
+// (the option list draws the comma labels unquoted).
+var live5ShadeLines = []string{
+	"  Ask  Run5A   TEST Long Tab   Submit",
+	"",
+	"  TEST run 5 — pick a shade?",
+	"  ❯ 1. TEST red, dark",
+	"       probe option",
+	"    2. TEST green, light",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+// live5TickedLines, live5ToppingsLines and live5ToggledLines follow the live
+// layout for the tabs after the shade is picked (the question screens of the
+// multi-select tab were not captured live; the option list is unquoted as
+// measured on the shade screen).
+var live5TickedLines = []string{
+	"  Ask  Run5A ✔   TEST Long Tab   Submit",
+	"",
+	"  TEST run 5 — pick toppings?",
+	"  ❯ 1. [ ] TEST cheese, aged",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [ ] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live5ToggledLines = []string{
+	"  Ask  Run5A ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  TEST run 5 — pick toppings?",
+	"  ❯ 1. [✔] TEST cheese, aged",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [✔] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+// socketLive5Item builds the Run 5 card: a single-select comma label and a
+// multi-select answer whose first label contains a comma.
+func socketLive5Item() Item {
+	return Item{
+		ItemID:          "item-1",
+		ProducerID:      "sid-1",
+		ProvenanceClass: HookProvenanceClass,
+		LivenessRef:     LivenessRef("session:sid-1"),
+		Payload: Payload(
+			"TEST run 5 — pick a shade?\nTEST run 5 — pick toppings?",
+		),
+		AnswerMechanism: MessageAnswerMechanism,
+		AskTool:         AskUserQuestionTool,
+		Questions: Questions{
+			{
+				Tab:     "Run5A",
+				Payload: "TEST run 5 — pick a shade?",
+				Options: AnswerOptions{{Label: "TEST red, dark"}, {Label: "TEST green, light"}},
+			},
+			{
+				Tab:         "TEST Long Tab",
+				Payload:     "TEST run 5 — pick toppings?",
+				Options:     AnswerOptions{{Label: "TEST cheese, aged"}, {Label: "TEST ham"}, {Label: "TEST olives"}},
+				Cardinality: MultipleAnswerCardinality,
+			},
+		},
+		Answers: Answers{
+			{Question: "Run5A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST green, light"}},
+			{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, aged", "TEST olives"}}},
+		},
+	}
+}
+
+// reviewLinesWithRow builds a live review screen whose multi-select row is
+// row, for the Run 5 card.
+func reviewLinesWithRow(row string) []string {
+	return []string{
+		"  Ask  Run5A ✔   TEST Long Tab ✔   Submit",
+		"",
+		"  Run5A:          TEST green, light",
+		"  TEST Long Tab:  " + row,
+		"",
+		"  ❯ 1. Submit answers",
+		"    2. Cancel",
+		"",
+		"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+	}
 }
 
 // socketLive3Item builds the answered three-question live-shape card.
@@ -1684,6 +1806,131 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("menu is half answered"))
 		Expect(sent).To(BeEmpty())
+	})
+
+	It("delivers the live Run 5 menu whose review screen quotes the comma label of a multi-select answer", func() {
+		card := socketLive5Item()
+		screens := []MenuScreen{
+			ParseMenuScreen(live5ShadeLines),
+			ParseMenuScreen(live5TickedLines),
+			ParseMenuScreen(live5ToggledLines),
+			ParseMenuScreen(live5ReviewLines),
+			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"2", "1", "3", "\t", "1"}))
+	})
+
+	It("refuses the live review screen when the card answers another multi-select option", func() {
+		card := socketLive5Item()
+		card.Answers[1] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, aged", "TEST ham"}}}
+		screens := []MenuScreen{ParseMenuScreen(live5ReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses the live review screen when the card answers fewer multi-select options than the row shows", func() {
+		card := socketLive5Item()
+		card.Answers[1] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, aged"}}}
+		screens := []MenuScreen{ParseMenuScreen(live5ReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses the live review screen when the single-select row shows another option", func() {
+		card := socketLive5Item()
+		card.Answers[0] = QuestionAnswer{Question: "Run5A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, dark"}}
+		screens := []MenuScreen{ParseMenuScreen(live5ReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses the unquoted comma row the live review screen does not draw", func() {
+		card := socketLive5Item()
+		screens := []MenuScreen{
+			ParseMenuScreen(reviewLinesWithRow("TEST cheese, aged, TEST olives")),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a review row with an unterminated quote", func() {
+		card := socketLive5Item()
+		screens := []MenuScreen{
+			ParseMenuScreen(reviewLinesWithRow(`"TEST cheese, aged, TEST olives`)),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("keeps one comma label and two labels apart on the review row", func() {
+		matcher := NewQuestionScreenMatcher()
+		cases := []struct {
+			row     string
+			answers []string
+			ok      bool
+		}{
+			{`"a, b"`, []string{"a, b"}, true},
+			{`"a, b"`, []string{"a", "b"}, false},
+			{`a, b`, []string{"a, b"}, false},
+			{`a, b`, []string{"a", "b"}, true},
+		}
+		for _, tc := range cases {
+			card := socketLive5Item()
+			card.Questions[1].Options = AnswerOptions{{Label: "a, b"}, {Label: "a"}, {Label: "b"}}
+			card.Answers[1] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: tc.answers}}
+			questions := menuQuestionsOf(card)
+			units := menuUnits(questions, card.Answers, nil)
+			reason := matcher.VerifyReviewScreen(
+				ParseMenuScreen(reviewLinesWithRow(tc.row)), questions, units,
+			)
+			if tc.ok {
+				Expect(reason).To(BeEmpty(), "row %q answers %v", tc.row, tc.answers)
+			} else {
+				Expect(reason).To(ContainSubstring("menu is half answered"), "row %q answers %v", tc.row, tc.answers)
+			}
+		}
 	})
 
 	It("returns a capture error instead of a closed menu when every repaint is blank", func() {

@@ -429,43 +429,129 @@ func reviewTabRowSplit(line string) (tab, value string, ok bool) {
 }
 
 // reviewRowMatches reports whether the review row shows exactly the answer's
-// labels (comma-separated on the live layout), in any order.
+// labels as the live review screen draws them. A single-select answer shows
+// its label as it is, commas included (`Run5A:  TEST green, light`). A
+// multi-select answer joins the labels with ", " and wraps a label that
+// itself contains a comma in double quotes (`TEST Long Tab:  "TEST cheese,
+// aged", TEST olives`, measured live on Claude Code 2.1.358), so one label
+// with a comma and two labels stay distinguishable (`"a, b"` is one label,
+// `a, b` is two). The labels are compared whole, in any order, and a row that
+// does not parse into exactly the answer's labels is refused.
 func (m *questionScreenMatcher) reviewRowMatches(unit *Answer, row reviewAnswerRow) bool {
-	labels := unit.Values
-	if len(labels) == 0 {
-		labels = []string{unit.Value}
-	}
-	norm := make([]string, 0, len(labels))
-	for _, label := range labels {
-		norm = append(norm, strings.ToLower(normalizeMenuLabel(label)))
-	}
 	got := strings.ToLower(normalizeMenuLabel(row.text))
-	return matchReviewLabels(got, norm)
+	if len(unit.Values) == 0 {
+		return got == strings.ToLower(normalizeMenuLabel(unit.Value))
+	}
+	items, ok := reviewRowItems(got)
+	if !ok {
+		return false
+	}
+	want := make([]string, 0, len(unit.Values))
+	for _, label := range unit.Values {
+		want = append(want, strings.ToLower(normalizeMenuLabel(label)))
+	}
+	return sameReviewItems(items, want)
 }
 
-// matchReviewLabels reports whether got is the labels joined with ", " in any
-// order. The row is never split at commas: a label may itself contain a comma
-// ("TEST red, blue"), so each label is matched whole at the start of the
-// remaining text, backtracking when two labels share a prefix.
-func matchReviewLabels(got string, labels []string) bool {
-	if len(labels) == 0 {
-		return got == ""
+// reviewRowItems splits a live multi-select review row into the items it
+// draws: a quoted item is one label that contains a comma (`"TEST cheese,
+// aged"`), an unquoted item is a plain label (`TEST olives`), joined with
+// ", ". A row that does not parse exactly — an unterminated or empty quote, a
+// quote inside an unquoted item, a missing or empty item — is refused.
+func reviewRowItems(text string) ([]string, bool) {
+	rest := strings.TrimSpace(text)
+	if rest == "" {
+		return nil, false
 	}
-	if len(labels) == 1 {
-		return got == labels[0]
-	}
-	for i, label := range labels {
-		if !strings.HasPrefix(got, label+", ") {
-			continue
+	items := []string{}
+	for rest != "" {
+		item, after, ok := reviewRowItem(rest)
+		if !ok {
+			return nil, false
 		}
-		remaining := make([]string, 0, len(labels)-1)
-		remaining = append(remaining, labels[:i]...)
-		remaining = append(remaining, labels[i+1:]...)
-		if matchReviewLabels(got[len(label)+2:], remaining) {
-			return true
-		}
+		items = append(items, item)
+		rest = after
 	}
-	return false
+	return items, true
+}
+
+// reviewRowItem reads one drawn item off the front of rest: a quoted label
+// (which may contain commas) or an unquoted plain label, followed by the
+// ", " separator or the end of the row.
+func reviewRowItem(rest string) (item, after string, ok bool) {
+	if strings.HasPrefix(rest, `"`) {
+		return reviewQuotedItem(rest)
+	}
+	return reviewPlainItem(rest)
+}
+
+// reviewQuotedItem reads a quoted item: the text up to the closing quote is
+// one label, commas included.
+func reviewQuotedItem(rest string) (string, string, bool) {
+	end := strings.IndexByte(rest[1:], '"')
+	if end < 0 {
+		return "", "", false
+	}
+	item := strings.TrimSpace(rest[1 : 1+end])
+	after, ok := reviewRowAfter(rest[1+end+1:])
+	if !ok || item == "" {
+		return "", "", false
+	}
+	return item, after, true
+}
+
+// reviewPlainItem reads an unquoted item: the text up to the next ", ", which
+// may not carry a quote character.
+func reviewPlainItem(rest string) (string, string, bool) {
+	item, tail := rest, ""
+	if idx := strings.Index(rest, ", "); idx >= 0 {
+		item, tail = rest[:idx], rest[idx:]
+	}
+	if strings.Contains(item, `"`) {
+		return "", "", false
+	}
+	item = strings.TrimSpace(item)
+	after, ok := reviewRowAfter(tail)
+	if !ok || item == "" {
+		return "", "", false
+	}
+	return item, after, true
+}
+
+// reviewRowAfter consumes the ", " separator between two items; an empty tail
+// is the end of the row, anything else is a parse failure.
+func reviewRowAfter(tail string) (string, bool) {
+	if tail == "" {
+		return "", true
+	}
+	if !strings.HasPrefix(tail, ", ") {
+		return "", false
+	}
+	rest := strings.TrimSpace(tail[2:])
+	return rest, rest != ""
+}
+
+// sameReviewItems reports whether got and want hold the same labels, in any
+// order, each label matched whole.
+func sameReviewItems(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	remaining := append([]string(nil), want...)
+	for _, item := range got {
+		idx := -1
+		for i, label := range remaining {
+			if label == item {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return false
+		}
+		remaining = append(remaining[:idx], remaining[idx+1:]...)
+	}
+	return true
 }
 
 // answerLabelText renders an answer's labels for a refusal reason.
