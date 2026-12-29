@@ -163,6 +163,24 @@ func (o questionReconcileLivenessOption) applyQuestionReconcileOption(
 	}
 }
 
+// WithQuestionReconcileTranscripts attaches the transcript reader the ended
+// wait uses to follow a continued session's chain (askingSessionGone).
+func WithQuestionReconcileTranscripts(transcripts TranscriptReader) QuestionReconcileOption {
+	return questionReconcileTranscriptsOption{transcripts: transcripts}
+}
+
+type questionReconcileTranscriptsOption struct {
+	transcripts TranscriptReader
+}
+
+func (o questionReconcileTranscriptsOption) applyQuestionReconcileOption(
+	job *questionReconcileJob,
+) {
+	if o.transcripts != nil {
+		job.transcripts = o.transcripts
+	}
+}
+
 type questionReconcileJob struct {
 	store         QuestionReconcileStore
 	records       SessionRecordStore
@@ -175,6 +193,9 @@ type questionReconcileJob struct {
 	// alive again. Nil skips the clearing (the wait then only ends at the final
 	// bound).
 	liveness SessionLivenessChecker
+	// transcripts follows a continued session's chain in the ended wait
+	// (askingSessionGone). Nil keeps the single-session liveness answer.
+	transcripts TranscriptReader
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -376,7 +397,7 @@ func (j *questionReconcileJob) reconcileEndedWait(
 	ctx context.Context,
 	item Item,
 ) (bool, bool) {
-	if !heldCard(item) || !askingSessionGone(ctx, j.liveness, item) {
+	if !heldCard(item) || !askingSessionGone(ctx, j.liveness, j.transcripts, item) {
 		// A live (or unknown, which reads live) session is not "gone": the wait
 		// does not advance.
 		return false, false

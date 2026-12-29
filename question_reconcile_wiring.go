@@ -39,10 +39,10 @@ func (a *application) addQuestionReconcile(
 	if err != nil {
 		return err
 	}
-	questionEnded = pkg.NewQuestionTranscriptChecker(
-		pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
-		liveness,
+	transcriptReader := pkg.NewTranscriptReaderWithStatCache(
+		transcriptRoot, libtime.NewCurrentDateTime(),
 	)
+	questionEnded = pkg.NewQuestionTranscriptChecker(transcriptReader, liveness)
 	runner.Add(ctx, pkg.NewQuestionReconcileJob(
 		store,
 		records,
@@ -58,6 +58,7 @@ func (a *application) addQuestionReconcile(
 		// A held card's session seen alive again clears `session_ended_at`, so a
 		// second end starts a new wait for the session to come back.
 		pkg.WithQuestionReconcileLiveness(liveness),
+		pkg.WithQuestionReconcileTranscripts(transcriptReader),
 	))
 	return nil
 }
