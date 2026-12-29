@@ -156,6 +156,11 @@ func (c *paneCarrier) typeIntoDtach(
 	); verdict != "" {
 		return verdict, why
 	}
+	if obs, verdict, why = c.dtachRecoverJoined(
+		ctx, key, delivery, socket, line, obs,
+	); verdict != "" {
+		return verdict, why
+	}
 	if verdict, why = c.dtachSubmitOwnLine(
 		ctx, key, delivery, socket, line, bare, obs,
 	); verdict != "" {
@@ -625,7 +630,7 @@ func (c *paneCarrier) dtachEnterGuard(
 	// has no answer waiting to be re-read, so the answer guard does not apply.
 	if !bare && !c.deliveryAnswerStillWaiting(ctx, delivery) {
 		return DeliveryRetry, "dtach session " + short +
-			" answer no longer waits for delivery — no Enter sent"
+			" answer no longer waits for delivery — " + guardRefusalSuffix(delivery)
 	}
 	return "", ""
 }
@@ -657,7 +662,7 @@ func (c *paneCarrier) dtachBeforeEnter(
 	}
 	if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
 		return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
-			" submit intent could not be recorded — no Enter sent"
+			" submit intent could not be recorded — " + unrecordedEnterSuffix(delivery)
 	}
 	delivery.PendingEnterSent = true
 	delivery.PendingEnterCount++
