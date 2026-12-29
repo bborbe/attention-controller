@@ -1763,7 +1763,14 @@ func (c *paneCarrier) transcriptBehind(delivery *PaneDelivery) bool {
 // markMoved reports whether the pending mark was read from a different
 // session's transcript than the asker's current one (the session continued
 // since the mark).
+//
+// ⚠️ A delivery that never had a byte mark (a bare wake, gate or compact line)
+// has no file the mark belongs to: nothing moved, so it is never called
+// uncertain for a continuation.
 func (c *paneCarrier) markMoved(delivery *PaneDelivery) bool {
+	if !delivery.HasPendingAt {
+		return false
+	}
 	markSession := delivery.PendingAtSessionID
 	if markSession == "" {
 		markSession = delivery.SessionID

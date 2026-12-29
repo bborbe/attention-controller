@@ -447,6 +447,11 @@ func (j *attentionWatcherJob) submitIntentMarkMoved(
 	sessionID string,
 	intent *SubmitIntent,
 ) bool {
+	if !intent.HasOffset {
+		// An intent without a byte mark (recorded before the offset existed, or
+		// with no mark taken) has no file the mark belongs to: nothing moved.
+		return false
+	}
 	markSession := intent.OffsetSessionID
 	if markSession == "" {
 		markSession = sessionID

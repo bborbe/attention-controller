@@ -167,6 +167,19 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		)
 	})
 
+	It("treats an intent with no byte mark as not moved after the session continued", func() {
+		transcript.markSessionID[intentReconcileSessionID] = "33333333-4444-5555-6666-777777777777"
+		concrete, ok := job.(*attentionWatcherJob)
+		Expect(ok).To(BeTrue())
+		Expect(
+			concrete.submitIntentMarkMoved(intentReconcileSessionID, &SubmitIntent{}),
+		).To(BeFalse(),
+			"an intent without a byte mark has no file the mark was read from")
+		Expect(concrete.submitIntentMarkMoved(intentReconcileSessionID, &SubmitIntent{
+			Offset: 10, HasOffset: true, OffsetSessionID: intentReconcileSessionID,
+		})).To(BeTrue())
+	})
+
 	// pushAnsweredAndSeedIntentWith pushes and answers one message card and seeds
 	// the persisted submit intent the previous process wrote before its
 	// keystroke — with NO attempt record for the answer. offsetSessionID is the

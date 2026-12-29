@@ -336,10 +336,6 @@ func (f *fakeTranscriptReader) PollAnsweredAcrossContinuation(
 	return f.PollAnswered(sessionID, itemID, since)
 }
 
-func (f *fakeTranscriptReader) AtPromptAcrossContinuation(sessionID string) (bool, bool) {
-	return f.AtPrompt(sessionID), true
-}
-
 func (f *fakeTranscriptReader) Path(sessionID string) string {
 	f.pathCalls++
 	return f.pathBySess[sessionID]

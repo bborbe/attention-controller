@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -340,6 +341,17 @@ var _ = Describe("transcript continuation proof", func() {
 			Expect(carrier.markMoved(delivery)).To(BeTrue())
 		})
 
+		It("does not treat a line without a byte mark as moved", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			writeTranscript(root, cont, timedUserLine(t0.Add(time.Minute), "output"))
+			_, carrier := carrierForContinuation(GinkgoT(), root, asker, 7)
+
+			delivery := &PaneDelivery{SessionID: asker}
+			Expect(carrier.markMoved(delivery)).To(BeFalse(),
+				"a line that never had a byte mark has no file it was read from")
+			Expect(carrier.transcriptBehind(delivery)).To(BeFalse())
+		})
+
 		It("compares a mark from the continued file with that file", func() {
 			writeTranscript(root, asker, continuationLine(t0, asker, cont))
 			writeTranscript(root, cont, timedUserLine(t0.Add(time.Minute), "output"))
@@ -453,6 +465,46 @@ var _ = Describe("transcript continuation proof", func() {
 			Expect(reason).To(ContainSubstring("delivery uncertain"))
 			Expect(writer.sent).To(BeEmpty())
 		})
+
+		It(
+			"pane route: a bare line with no byte mark is delivered after the session continued, never uncertain",
+			func() {
+				delivery := &PaneDelivery{SessionID: asker, Pane: 7, PendingLine: "wake line"}
+				verdict, reason := carrier.TypeIntoPane(ctx, delivery, "wake line", true)
+				Expect(verdict).To(Equal(DeliveryOK), reason)
+				Expect(reason).NotTo(ContainSubstring("delivery uncertain"))
+				Expect(writer.sent).To(HaveLen(2))
+				Expect(writer.sent[0].text).To(Equal("wake line"))
+				Expect(writer.sent[1].text).To(Equal("\r"))
+			},
+		)
+
+		It(
+			"dtach route: a bare line with no byte mark is delivered after the session continued, never uncertain",
+			func() {
+				delivery := &PaneDelivery{SessionID: asker, PendingLine: "wake line"}
+				obs := ComposerObservation{State: ComposerEmpty, Live: true}
+				verdict, reason := carrier.dtachPendingLineVerdict(
+					ctx, delivery, "wake line", true, "aaaaaaaa", obs,
+				)
+				Expect(
+					verdict,
+				).To(BeEmpty(), "no verdict: the line is typed, never uncertain: %s", reason)
+				Expect(delivery.PendingLine).To(BeEmpty(), "the mark-less marker is cleared")
+			},
+		)
+
+		It(
+			"keeps the marked behaviour: a mark in the old file is still uncertain past the bound",
+			func() {
+				delivery := pendingBare()
+				now = now.Add(AttentionDeliveryBound + time.Second)
+				verdict, reason := carrier.TypeIntoPane(ctx, delivery, "wake line", true)
+				Expect(verdict).To(Equal(DeliveryRetry))
+				Expect(reason).To(ContainSubstring("delivery uncertain"))
+				Expect(writer.sent).To(BeEmpty())
+			},
+		)
 	})
 
 	Describe("a continued session after a restart (typed-line record routes)", func() {
@@ -540,13 +592,27 @@ var _ = Describe("transcript continuation proof", func() {
 			}
 		}
 
-		It("round-trips the mark time and session through the persisted record", func() {
-			typed := typedLineOf(typedRecord(lineOld))
-			Expect(typed.atTime).To(Equal(recordAt))
+		It("round-trips the mark time and session through the real store", func() {
+			ctx := context.Background()
+			db, err := libboltkv.OpenTemp(ctx)
+			Expect(err).To(BeNil())
+			DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+			realStore := NewAttentionStore(
+				db, NewItemIDGenerator(), crashLiveChecker{},
+				libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
+			)
+			Expect(realStore.RecordTypedLine(ctx, pane, typedRecord(lineOld))).To(Succeed())
+
+			restored, err := realStore.TypedLines(ctx)
+			Expect(err).To(BeNil())
+			record, ok := restored[pane]
+			Expect(ok).To(BeTrue())
+			Expect(record.AtSessionID).To(Equal(asker))
+			Expect(record.AtTime).NotTo(BeNil())
+			Expect(record.AtTime.Time().Equal(recordAt)).To(BeTrue())
+			typed := typedLineOf(record)
 			Expect(typed.atSessionID).To(Equal(asker))
-			Expect(typed.record().AtTime).NotTo(BeNil())
-			Expect(typed.record().AtTime.Time()).To(Equal(recordAt))
-			Expect(typed.record().AtSessionID).To(Equal(asker))
+			Expect(typed.atTime).To(Equal(recordAt))
 		})
 
 		It(
