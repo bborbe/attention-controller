@@ -1403,7 +1403,9 @@ func (c *paneCarrier) parkedDeliveryPane(
 	parked, state := c.parkedSessionFor(ctx, delivery.SessionID)
 	if state == ParkedSessionLookupFailed {
 		return DeliveryRetry, 0,
-			"parked-session lookup failed for session " + shortID(delivery.SessionID) + " — retrying", true
+			"parked-session lookup failed for session " + shortID(
+				delivery.SessionID,
+			) + " — retrying", true
 	}
 	if state != ParkedSessionFound {
 		return "", 0, "", false

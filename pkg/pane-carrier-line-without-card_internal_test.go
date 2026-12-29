@@ -137,7 +137,12 @@ var _ = Describe("a line that belongs to no single card", func() {
 			box.turns = []string{line}
 			reader.wideOnly = true
 			useRoute(pane)
-			verdict, reason := carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: manager}, line, true)
+			verdict, reason := carrier.TypeIntoPane(
+				ctx,
+				&PaneDelivery{SessionID: manager},
+				line,
+				true,
+			)
 			Expect(verdict).To(Equal(DeliveryOK), reason)
 			Expect(box.submitted()).To(Equal([]string{line}))
 		},
@@ -154,7 +159,9 @@ var _ = Describe("a line that belongs to no single card", func() {
 			}
 			recordAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 			now := recordAt
-			reader.markSessionID = map[string]string{manager: "77777777-8888-9999-aaaa-bbbbbbbbbbbb"}
+			reader.markSessionID = map[string]string{
+				manager: "77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+			}
 			at := libtime.DateTime(recordAt)
 			typedStore := &fakePaneTypedLineStore{lines: map[int]PaneTypedLine{
 				key: {
@@ -166,21 +173,36 @@ var _ = Describe("a line that belongs to no single card", func() {
 			carrier.now = func() time.Time { return now }
 
 			now = recordAt.Add(time.Second)
-			verdict, reason := carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: manager}, line, true)
+			verdict, reason := carrier.TypeIntoPane(
+				ctx,
+				&PaneDelivery{SessionID: manager},
+				line,
+				true,
+			)
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("transcript still behind — waiting"))
 			Expect(box.read()).To(BeEmpty(), "nothing typed")
 			Expect(box.submitted()).To(BeEmpty())
 
 			now = recordAt.Add(AttentionDeliveryBound + time.Second)
-			verdict, reason = carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: manager}, line, true)
+			verdict, reason = carrier.TypeIntoPane(
+				ctx,
+				&PaneDelivery{SessionID: manager},
+				line,
+				true,
+			)
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("delivery uncertain"))
 			Expect(box.read()).To(BeEmpty(), "nothing typed")
 			Expect(typedStore.lines).NotTo(HaveKey(key), "the record is cleared")
 
 			const next = "attention gate: one card waits"
-			verdict, reason = carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: manager}, next, true)
+			verdict, reason = carrier.TypeIntoPane(
+				ctx,
+				&PaneDelivery{SessionID: manager},
+				next,
+				true,
+			)
 			Expect(verdict).To(Equal(DeliveryOK), reason)
 			Expect(box.submitted()).To(Equal([]string{next}))
 		},

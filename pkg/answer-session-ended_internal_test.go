@@ -1314,7 +1314,9 @@ var _ = Describe("a held answer when its session ends", func() {
 					Expect(err).To(BeNil())
 					Expect(got.State).To(Equal(OpenState),
 						"cycle %d: the held card stays open (session gone, before the final bound)", cycle)
-					Expect(got.Answer).NotTo(BeNil(), "cycle %d: the held card keeps its answer", cycle)
+					Expect(
+						got.Answer,
+					).NotTo(BeNil(), "cycle %d: the held card keeps its answer", cycle)
 				}
 			}
 

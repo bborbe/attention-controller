@@ -184,7 +184,8 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		Entry("dtach", false),
 	)
 
-	DescribeTable("gets no Enter and keeps its text when a human touched it",
+	DescribeTable(
+		"gets no Enter and keeps its text when a human touched it",
 		func(pane bool, edit func(string) string) {
 			useRoute(pane)
 			join(typed(answerA, cardA), typed(gateLine, ""))
@@ -197,7 +198,11 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		},
 		Entry("pane, prefix", true, func(s string) string { return "x" + s }),
 		Entry("pane, suffix", true, func(s string) string { return s + " x" }),
-		Entry("pane, text between the lines", true, func(string) string { return answerA + " " + gateLine }),
+		Entry(
+			"pane, text between the lines",
+			true,
+			func(string) string { return answerA + " " + gateLine },
+		),
 		Entry("pane, one character missing", true, func(s string) string { return s[:len(s)-1] }),
 		Entry("dtach, prefix", false, func(s string) string { return "x" + s }),
 		Entry("dtach, suffix", false, func(s string) string { return s + " x" }),
@@ -348,16 +353,18 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 
 	// The typed-line record alone carries the one Enter. A second mark per answer
 	// could be written for some answers and not for others.
-	DescribeTable("marks no single answer as having got an Enter", func(recordErr error, enters int) {
-		useRoute(true)
-		intents := &fakeSubmitIntents{}
-		carrier.intents = intents
-		join(typed(answerA, cardA), typed(gateLine, ""), typed(answerB, cardB))
-		store.err = recordErr
-		sendGate()
-		Expect(box.enters).To(Equal(enters))
-		Expect(intents.enters).To(BeEmpty())
-	},
+	DescribeTable(
+		"marks no single answer as having got an Enter",
+		func(recordErr error, enters int) {
+			useRoute(true)
+			intents := &fakeSubmitIntents{}
+			carrier.intents = intents
+			join(typed(answerA, cardA), typed(gateLine, ""), typed(answerB, cardB))
+			store.err = recordErr
+			sendGate()
+			Expect(box.enters).To(Equal(enters))
+			Expect(intents.enters).To(BeEmpty())
+		},
 		Entry("when the Enter is sent", nil, 1),
 		Entry("when the Enter could not be recorded", errors.New("banana"), 0),
 	)

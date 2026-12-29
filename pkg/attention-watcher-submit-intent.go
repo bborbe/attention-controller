@@ -185,7 +185,10 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 			// has elapsed without the line in the continued transcript: the
 			// answer is UNCERTAIN, never typed again — the line may still land.
 			return j.recordSubmitIntentUnproven(
-				ctx, item, sessionID, report,
+				ctx,
+				item,
+				sessionID,
+				report,
 				"the session continued after the typed line — the continued transcript does not hold it yet",
 			)
 		}
@@ -307,7 +310,10 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 	switch obs.State {
 	case ComposerEmpty:
 		return j.recordSubmitIntentNotDelivered(
-			ctx, item, sessionID, delivery,
+			ctx,
+			item,
+			sessionID,
+			delivery,
 			"submit intent reconciled: not delivered — the session is idle and its composer is empty",
 		)
 	case ComposerBusy:

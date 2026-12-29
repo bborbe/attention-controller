@@ -191,7 +191,9 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
 		}
 		line := carrier.renderLine(seed, "allow", false)
-		Expect(store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true, offsetSessionID)).To(Succeed())
+		Expect(
+			store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true, offsetSessionID),
+		).To(Succeed())
 		return item, line
 	}
 	pushAnsweredAndSeedIntent := func() (*Item, string) {
@@ -301,23 +303,26 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 	// the watcher waits — and never types the line again.
 	const continuedSessionID = "44444444-5555-6666-7777-888888888888"
 
-	It("waits and types nothing when the session continued and the line is not flushed yet", func() {
-		item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
-		transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
-		transcript.offsets[intentReconcileSessionID] = 100
+	It(
+		"waits and types nothing when the session continued and the line is not flushed yet",
+		func() {
+			item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
+			transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
+			transcript.offsets[intentReconcileSessionID] = 100
 
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-		Expect(writer.sent).To(BeEmpty(),
-			"a continued transcript still inside the lag window must not trigger a resend")
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Status).To(Equal(NeverAttemptedStatus),
-			"nothing is recorded while waiting: status %q", report.Status)
-		intent, err := store.SubmitIntent(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(intent).NotTo(BeNil(), "the intent stays until the evidence decides")
-	})
+			Expect(writer.sent).To(BeEmpty(),
+				"a continued transcript still inside the lag window must not trigger a resend")
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Status).To(Equal(NeverAttemptedStatus),
+				"nothing is recorded while waiting: status %q", report.Status)
+			intent, err := store.SubmitIntent(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(intent).NotTo(BeNil(), "the intent stays until the evidence decides")
+		},
+	)
 
 	It("reconciles once when the line appears in the continued transcript", func() {
 		item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
@@ -333,56 +338,62 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		Expect(report.Reason).To(ContainSubstring("submit intent reconciled"))
 	})
 
-	It("records it uncertain at the bound and never types it again when the continued transcript never holds the line", func() {
-		item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
-		transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
-		advancePastSubmitIntentBound()
+	It(
+		"records it uncertain at the bound and never types it again when the continued transcript never holds the line",
+		func() {
+			item, _ := pushAnsweredAndSeedIntentWith(intentReconcileSessionID)
+			transcript.markSessionID[intentReconcileSessionID] = continuedSessionID
+			advancePastSubmitIntentBound()
 
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-		Expect(writer.sent).To(BeEmpty(),
-			"an answer whose session continued is never typed again")
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Outcome).To(Equal(FailedOutcome), "visible outcome: %q", report.Outcome)
-		Expect(report.Reason).To(ContainSubstring("the session continued after the typed line"))
-		Expect(report.Reason).To(ContainSubstring("not resending"))
-		intent, err := store.SubmitIntent(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(intent).NotTo(BeNil(), "the intent stays so the reconcile keeps running")
-	})
+			Expect(writer.sent).To(BeEmpty(),
+				"an answer whose session continued is never typed again")
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Outcome).To(Equal(FailedOutcome), "visible outcome: %q", report.Outcome)
+			Expect(report.Reason).To(ContainSubstring("the session continued after the typed line"))
+			Expect(report.Reason).To(ContainSubstring("not resending"))
+			intent, err := store.SubmitIntent(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(intent).NotTo(BeNil(), "the intent stays so the reconcile keeps running")
+		},
+	)
 
 	// ⚠️ The idle session: the controller died after writing the intent but
 	// before the text or Enter arrived, and the session waits for exactly this
 	// answer. An idle session writes no transcript, so the lag window never
 	// closes on its own. Past the wait bound the composer decides.
 
-	It("resolves an idle session with an empty composer: records not delivered, then resends", func() {
-		item, _ := pushAnsweredAndSeedIntent()
-		advancePastSubmitIntentBound()
-		var outcomeAtResend DeliveryOutcome
-		var reasonAtResend string
-		writer.onEnter = func() {
+	It(
+		"resolves an idle session with an empty composer: records not delivered, then resends",
+		func() {
+			item, _ := pushAnsweredAndSeedIntent()
+			advancePastSubmitIntentBound()
+			var outcomeAtResend DeliveryOutcome
+			var reasonAtResend string
+			writer.onEnter = func() {
+				report, err := store.Delivery(ctx, item.ItemID)
+				Expect(err).To(BeNil())
+				outcomeAtResend = report.Outcome
+				reasonAtResend = report.Reason
+				transcript.holdsAny[intentReconcileSessionID] = true
+			}
+
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+			Expect(outcomeAtResend).To(Equal(FailedOutcome),
+				"the outcome recorded before the resend: %q", outcomeAtResend)
+			Expect(reasonAtResend).To(ContainSubstring(
+				"the session is idle and its composer is empty"))
+			Expect(writer.sent).NotTo(BeEmpty(),
+				"an idle session with an empty composer past the bound is resent")
 			report, err := store.Delivery(ctx, item.ItemID)
 			Expect(err).To(BeNil())
-			outcomeAtResend = report.Outcome
-			reasonAtResend = report.Reason
-			transcript.holdsAny[intentReconcileSessionID] = true
-		}
-
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
-
-		Expect(outcomeAtResend).To(Equal(FailedOutcome),
-			"the outcome recorded before the resend: %q", outcomeAtResend)
-		Expect(reasonAtResend).To(ContainSubstring(
-			"the session is idle and its composer is empty"))
-		Expect(writer.sent).NotTo(BeEmpty(),
-			"an idle session with an empty composer past the bound is resent")
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Outcome).To(Equal(DeliveredOutcome),
-			"after the resend the recorded outcome: %q", report.Outcome)
-	})
+			Expect(report.Outcome).To(Equal(DeliveredOutcome),
+				"after the resend the recorded outcome: %q", report.Outcome)
+		},
+	)
 
 	It("lets the carrier submit a composer that joins the persisted line with a gate line", func() {
 		const gateLine = "attention gate: cccccccccccccccc (worker): 5 minutes"
@@ -603,27 +614,30 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 
 	// ⚠️ A truncated or missing transcript size cannot prove absence: the wait is
 	// bounded, and past the bound the composer decides instead of waiting for ever.
-	It("bounds the wait when the transcript size is unknown and resolves from the composer", func() {
-		item, _ := pushAnsweredAndSeedIntent()
-		delete(transcript.offsets, intentReconcileSessionID)
+	It(
+		"bounds the wait when the transcript size is unknown and resolves from the composer",
+		func() {
+			item, _ := pushAnsweredAndSeedIntent()
+			delete(transcript.offsets, intentReconcileSessionID)
 
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
-		Expect(writer.sent).To(BeEmpty(), "inside the bound the answer waits")
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Status).To(Equal(NeverAttemptedStatus))
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+			Expect(writer.sent).To(BeEmpty(), "inside the bound the answer waits")
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Status).To(Equal(NeverAttemptedStatus))
 
-		advancePastSubmitIntentBound()
-		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
+			advancePastSubmitIntentBound()
+			writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-		Expect(writer.sent).NotTo(BeEmpty(),
-			"past the bound with an empty composer the answer is resent")
-		report, err = store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Outcome).To(Equal(DeliveredOutcome),
-			"recorded outcome: %q", report.Outcome)
-	})
+			Expect(writer.sent).NotTo(BeEmpty(),
+				"past the bound with an empty composer the answer is resent")
+			report, err = store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Outcome).To(Equal(DeliveredOutcome),
+				"recorded outcome: %q", report.Outcome)
+		},
+	)
 
 	// ⚠️ At the bound an unreadable composer must end with a visible reason on the
 	// card, never a silent wait.
@@ -648,7 +662,13 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		// A prior attempt record exists: the intent is NOT "with no recorded
 		// outcome", so the reconcile step does not run and the carrier's
 		// uncertain path keeps the no-resend guarantee.
-		_, err := store.RecordAttempt(ctx, item.ItemID, "pane", RetriedOutcome, intentReconcileSessionID)
+		_, err := store.RecordAttempt(
+			ctx,
+			item.ItemID,
+			"pane",
+			RetriedOutcome,
+			intentReconcileSessionID,
+		)
 		Expect(err).To(BeNil())
 
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
@@ -715,30 +735,33 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 
 	// ⚠️ A SubmitIntent read error fails closed (no resend) but is bounded: past
 	// the bound it records a visible reason instead of waiting for ever.
-	It("waits on a SubmitIntent read error and records it could not be read past the bound", func() {
-		item, _ := pushAnsweredAndSeedIntent()
-		wrapped := &failingSubmitIntentStore{AttentionStore: store, failRead: true}
-		j := NewAttentionWatcherJob(
-			wrapped, carrier, nil, time.Hour, clock,
-			WithAttentionWatcherTranscripts(transcript),
-		)
+	It(
+		"waits on a SubmitIntent read error and records it could not be read past the bound",
+		func() {
+			item, _ := pushAnsweredAndSeedIntent()
+			wrapped := &failingSubmitIntentStore{AttentionStore: store, failRead: true}
+			j := NewAttentionWatcherJob(
+				wrapped, carrier, nil, time.Hour, clock,
+				WithAttentionWatcherTranscripts(transcript),
+			)
 
-		Expect(j.DeliverOnce(ctx)).To(Succeed())
-		Expect(writer.sent).To(BeEmpty(), "a read error must not resend")
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Status).To(Equal(NeverAttemptedStatus),
-			"nothing is recorded while the read error is inside its bound: %q", report.Status)
+			Expect(j.DeliverOnce(ctx)).To(Succeed())
+			Expect(writer.sent).To(BeEmpty(), "a read error must not resend")
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Status).To(Equal(NeverAttemptedStatus),
+				"nothing is recorded while the read error is inside its bound: %q", report.Status)
 
-		advancePastSubmitIntentBound()
-		Expect(j.DeliverOnce(ctx)).To(Succeed())
-		Expect(writer.sent).To(BeEmpty(), "still no resend on the read error")
-		report, err = store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Outcome).To(Equal(FailedOutcome),
-			"visible outcome past the bound: %q", report.Outcome)
-		Expect(report.Reason).To(ContainSubstring("the submit intent could not be read"))
-	})
+			advancePastSubmitIntentBound()
+			Expect(j.DeliverOnce(ctx)).To(Succeed())
+			Expect(writer.sent).To(BeEmpty(), "still no resend on the read error")
+			report, err = store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Outcome).To(Equal(FailedOutcome),
+				"visible outcome past the bound: %q", report.Outcome)
+			Expect(report.Reason).To(ContainSubstring("the submit intent could not be read"))
+		},
+	)
 
 	// ⚠️ Never resend without the not-delivered record: a failed write keeps the
 	// intent and sends no keystroke.
@@ -854,33 +877,36 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		Expect(intent).To(BeNil())
 	})
 
-	It("decides a 45-minute turn as not delivered and resends when the composer is empty and live", func() {
-		item := turnRuns45Minutes()
-		writer.notLive = false
-		var outcomeAtResend DeliveryOutcome
-		writer.onEnter = func() {
+	It(
+		"decides a 45-minute turn as not delivered and resends when the composer is empty and live",
+		func() {
+			item := turnRuns45Minutes()
+			writer.notLive = false
+			var outcomeAtResend DeliveryOutcome
+			writer.onEnter = func() {
+				report, err := store.Delivery(ctx, item.ItemID)
+				Expect(err).To(BeNil())
+				outcomeAtResend = report.Outcome
+				transcript.holdsAny[intentReconcileSessionID] = true
+			}
+
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+			Expect(outcomeAtResend).To(Equal(FailedOutcome),
+				"outcome at resend: %q", outcomeAtResend)
+			typed := false
+			for _, send := range writer.sent {
+				if send.text != "\r" {
+					typed = true
+				}
+			}
+			Expect(typed).To(BeTrue(), "the line is resent in the first cycle after the turn ends")
 			report, err := store.Delivery(ctx, item.ItemID)
 			Expect(err).To(BeNil())
-			outcomeAtResend = report.Outcome
-			transcript.holdsAny[intentReconcileSessionID] = true
-		}
-
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
-
-		Expect(outcomeAtResend).To(Equal(FailedOutcome),
-			"outcome at resend: %q", outcomeAtResend)
-		typed := false
-		for _, send := range writer.sent {
-			if send.text != "\r" {
-				typed = true
-			}
-		}
-		Expect(typed).To(BeTrue(), "the line is resent in the first cycle after the turn ends")
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Outcome).To(Equal(DeliveredOutcome),
-			"recorded outcome: %q", report.Outcome)
-	})
+			Expect(report.Outcome).To(Equal(DeliveredOutcome),
+				"recorded outcome: %q", report.Outcome)
+		},
+	)
 
 	It("decides a 45-minute turn by Enter only when the composer holds the persisted line", func() {
 		item, line := pushAnsweredAndSeedIntent()
