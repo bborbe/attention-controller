@@ -426,6 +426,7 @@ type menuSocketSessions interface {
 type menuSocketDeliverer struct {
 	writer   menuSocketSessions
 	capturer MenuCapturer
+	matcher  QuestionScreenMatcher
 	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
 	send     func(ctx context.Context, socket, text string) error
 	pause    time.Duration
@@ -517,6 +518,7 @@ func NewMenuSocketDeliverer(writer PaneTextWriter, stateDir string) MenuSocketDe
 	return &menuSocketDeliverer{
 		writer:   writer,
 		capturer: newWinchCapturer(),
+		matcher:  NewQuestionScreenMatcher(),
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
