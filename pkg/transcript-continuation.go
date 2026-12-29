@@ -21,11 +21,11 @@ import (
 //	{"type":"continued-in","timestamp":"…","sessionId":"<old>",
 //	 "continuedInSessionId":"<new>"}
 //
-// Measured 2026-12-29: session a2fcfcc8 continued in d39f1b97 at 11:24:24Z;
-// two board answers typed into pane 12 at 11:26:14Z and 11:26:19Z landed in
-// d39f1b97's transcript while the carrier's proof read a2fcfcc8's frozen one
-// and reported "changed before Enter 2 (composer is empty) — delivery
-// uncertain". The proof therefore follows the chain.
+// Measured 2026-12-29: an asking session continued in a new session id; two
+// board answers typed into its pane after the continuation landed in the new
+// session's transcript while the carrier's proof read the old session's frozen
+// transcript and reported "changed before Enter 2 (composer is empty) —
+// delivery uncertain". The proof therefore follows the chain.
 
 const (
 	// transcriptContinuationMaxSteps caps how many `continued-in` hops are

@@ -32,7 +32,7 @@ func timedUserLine(at time.Time, text string) string {
 // arm).
 func queueEnqueueLine(at time.Time, text string) string {
 	return `{"type":"queue-operation","operation":"enqueue","timestamp":"` +
-		at.UTC().Format(time.RFC3339Nano) + `","sessionId":"` + "a2fcfcc8-0000-0000-0000-000000000001" +
+		at.UTC().Format(time.RFC3339Nano) + `","sessionId":"` + "cccccccc-0000-0000-0000-000000000001" +
 		`","content":"` + text + `"}` + "\n"
 }
 

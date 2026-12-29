@@ -21,9 +21,9 @@ func carrierForContinuation(
 ) (*fakePaneWriter, *paneCarrier) {
 	t.Helper()
 	writer := &fakePaneWriter{
-		sessionTTY:   map[string]string{session: "/dev/ttys025"},
+		sessionTTY:   map[string]string{session: "/dev/ttys099"},
 		entries:      map[string]SessionEntry{session: {SessionID: session, PID: 4242, Entrypoint: "cli"}},
-		panes:        map[int]Pane{pane: {PaneID: pane, TTYName: "/dev/ttys025"}},
+		panes:        map[int]Pane{pane: {PaneID: pane, TTYName: "/dev/ttys099"}},
 		composer:     map[int]ComposerState{pane: ComposerEmpty},
 		composerLine: map[int]string{},
 	}
@@ -46,9 +46,9 @@ func TestAnswerProvenInContinuedSessionIsConfirmedAndTypedOnce(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	const (
-		asker = "a2fcfcc8-0000-0000-0000-000000000001"
-		cont  = "d39f1b97-0000-0000-0000-000000000002"
-		pane  = 12
+		asker = "11111111-2222-3333-4444-555555555555"
+		cont  = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+		pane  = 7
 	)
 	answerAt := time.Date(2026, 12, 29, 11, 25, 30, 0, time.UTC)
 	t0 := time.Date(2026, 12, 29, 11, 24, 24, 0, time.UTC)
@@ -87,9 +87,9 @@ func TestAnswerMissingFromEveryTranscriptIsNeverReportedDelivered(t *testing.T) 
 	ctx := context.Background()
 	root := t.TempDir()
 	const (
-		asker = "a2fcfcc8-0000-0000-0000-000000000001"
-		cont  = "d39f1b97-0000-0000-0000-000000000002"
-		pane  = 12
+		asker = "11111111-2222-3333-4444-555555555555"
+		cont  = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+		pane  = 7
 	)
 	answerAt := time.Date(2026, 12, 29, 11, 25, 30, 0, time.UTC)
 	t0 := time.Date(2026, 12, 29, 11, 24, 24, 0, time.UTC)
@@ -124,9 +124,9 @@ func TestAnswerAlreadyInContinuedTranscriptIsNotTypedASecondTime(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	const (
-		asker = "a2fcfcc8-0000-0000-0000-000000000001"
-		cont  = "d39f1b97-0000-0000-0000-000000000002"
-		pane  = 12
+		asker = "11111111-2222-3333-4444-555555555555"
+		cont  = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+		pane  = 7
 	)
 	answerAt := time.Date(2026, 12, 29, 11, 25, 30, 0, time.UTC)
 	t0 := time.Date(2026, 12, 29, 11, 24, 24, 0, time.UTC)
