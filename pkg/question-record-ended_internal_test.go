@@ -61,8 +61,11 @@ var _ = Describe("RecordQuestionEndedByTranscript", func() {
 			To(BeFalse())
 	})
 
-	It("treats a record question with its own id as ended when the transcript has the result", func() {
-		Expect(RecordQuestionEndedByTranscript(ctx, endedTranscript(), choiceRead("q-ended"))).
-			To(BeTrue())
-	})
+	It(
+		"treats a record question with its own id as ended when the transcript has the result",
+		func() {
+			Expect(RecordQuestionEndedByTranscript(ctx, endedTranscript(), choiceRead("q-ended"))).
+				To(BeTrue())
+		},
+	)
 })

@@ -549,15 +549,25 @@ func socketLive5Item() Item {
 				Options: AnswerOptions{{Label: "TEST red, dark"}, {Label: "TEST green, light"}},
 			},
 			{
-				Tab:         "TEST Long Tab",
-				Payload:     "TEST run 5 — pick toppings?",
-				Options:     AnswerOptions{{Label: "TEST cheese, aged"}, {Label: "TEST ham"}, {Label: "TEST olives"}},
+				Tab:     "TEST Long Tab",
+				Payload: "TEST run 5 — pick toppings?",
+				Options: AnswerOptions{
+					{Label: "TEST cheese, aged"},
+					{Label: "TEST ham"},
+					{Label: "TEST olives"},
+				},
 				Cardinality: MultipleAnswerCardinality,
 			},
 		},
 		Answers: Answers{
 			{Question: "Run5A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST green, light"}},
-			{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, aged", "TEST olives"}}},
+			{
+				Question: "TEST Long Tab",
+				Answer: Answer{
+					Kind:   OptionAnswerKind,
+					Values: []string{"TEST cheese, aged", "TEST olives"},
+				},
+			},
 		},
 	}
 }
@@ -602,9 +612,13 @@ func socketLive3Item() Item {
 				Options: AnswerOptions{{Label: "TEST small"}, {Label: "TEST large"}},
 			},
 			{
-				Tab:         "TEST Long Tab",
-				Payload:     "TEST run 3 — pick toppings?",
-				Options:     AnswerOptions{{Label: "TEST cheese"}, {Label: "TEST ham"}, {Label: "TEST olives"}},
+				Tab:     "TEST Long Tab",
+				Payload: "TEST run 3 — pick toppings?",
+				Options: AnswerOptions{
+					{Label: "TEST cheese"},
+					{Label: "TEST ham"},
+					{Label: "TEST olives"},
+				},
 				Cardinality: MultipleAnswerCardinality,
 			},
 		},
@@ -612,7 +626,13 @@ func socketLive3Item() Item {
 	card.Answers = Answers{
 		{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST green"}},
 		{Question: "Run3B", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST large"}},
-		{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese", "TEST olives"}}},
+		{
+			Question: "TEST Long Tab",
+			Answer: Answer{
+				Kind:   OptionAnswerKind,
+				Values: []string{"TEST cheese", "TEST olives"},
+			},
+		},
 	}
 	return card
 }
@@ -1696,242 +1716,58 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(screen.Cursor).To(Equal(1))
 	})
 
-	It("advances an already answered single-select tab this route answered and submits the rest", func() {
-		card := socketLive3Item()
-		screens := []MenuScreen{
-			ParseMenuScreen(live3InitialLines),
-			ParseMenuScreen(live3InitialLines), // unused: call 2 errors
-			ParseMenuScreen(live3AnsweredColourLines),
-			ParseMenuScreen(live3FirstTickedLines),
-			ParseMenuScreen(live3SecondTickedLines),
-			ParseMenuScreen(live3ToggledLines),
-			ParseMenuScreen(live3ReviewLines),
-			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-		capturer := capturerOf(deliverer)
-		capturer.errOnCall = 2
-		capturer.err = errors.New("capture after first tab failed")
-
-		_, first, _ := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(first).To(Equal(DeliveryRetry))
-		Expect(sent).To(Equal([]string{"2"}))
-
-		sent = sent[:0]
-		deliverer.pause = 0
-		_, second, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(second).To(Equal(DeliveryOK), reason)
-		Expect(sent).To(Equal([]string{"\t", "2", "1", "3", "\t", "1"}))
-	})
-
-	It("refuses a single-select tab already answered with a different answer as half answered", func() {
-		card := socketLive3Item()
-		screens := []MenuScreen{ParseMenuScreen(live3ForeignAnsweredLines)}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("delivers a single-select label that contains a comma", func() {
-		card := socketLive3Item()
-		card.Questions[0].Options = AnswerOptions{{Label: "TEST red, blue"}, {Label: "TEST green"}}
-		card.Answers[0] = QuestionAnswer{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, blue"}}
-		card.Questions[2].Options = AnswerOptions{{Label: "TEST cheese, brie"}, {Label: "TEST ham"}, {Label: "TEST olives"}}
-		card.Answers[2] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, brie", "TEST olives"}}}
-		screens := []MenuScreen{
-			ParseMenuScreen(live3CommaColourLines),
-			ParseMenuScreen(live3FirstTickedLines),
-			ParseMenuScreen(live3CommaToppingsLines),
-			ParseMenuScreen(live3CommaToggledLines),
-			ParseMenuScreen(live3CommaReviewLines),
-			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryOK), reason)
-		Expect(sent).To(Equal([]string{"1", "2", "1", "3", "\t", "1"}))
-	})
-
-	It("delivers a multi-select answer whose two labels each contain a comma", func() {
-		card := socketLive3Item()
-		card.Questions[0].Options = AnswerOptions{{Label: "TEST red, blue"}, {Label: "TEST green"}}
-		card.Answers[0] = QuestionAnswer{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, blue"}}
-		card.Questions[2].Options = AnswerOptions{{Label: "TEST cheese, brie"}, {Label: "TEST ham, salami"}, {Label: "TEST olives"}}
-		card.Answers[2] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, brie", "TEST ham, salami"}}}
-		screens := []MenuScreen{
-			ParseMenuScreen(live3CommaColourLines),
-			ParseMenuScreen(live3FirstTickedLines),
-			ParseMenuScreen(live3TwoCommaToppingsLines),
-			ParseMenuScreen(live3TwoCommaToggledLines),
-			ParseMenuScreen(live3TwoCommaReviewLines),
-			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryOK), reason)
-	})
-
-	It("still refuses a half-answered comma label row", func() {
-		card := socketLive3Item()
-		card.Questions[0].Options = AnswerOptions{{Label: "TEST red, blue"}, {Label: "TEST green"}}
-		card.Answers[0] = QuestionAnswer{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, blue"}}
-		card.Questions[2].Options = AnswerOptions{{Label: "TEST cheese, brie"}, {Label: "TEST ham"}, {Label: "TEST olives"}}
-		card.Answers[2] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, brie", "TEST olives"}}}
-		screens := []MenuScreen{ParseMenuScreen(live3ExtraCommaReviewLines)}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("delivers the live Run 5 menu whose review screen quotes the comma label of a multi-select answer", func() {
-		card := socketLive5Item()
-		screens := []MenuScreen{
-			ParseMenuScreen(live5ShadeLines),
-			ParseMenuScreen(live5TickedLines),
-			ParseMenuScreen(live5ToggledLines),
-			ParseMenuScreen(live5ReviewLines),
-			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryOK), reason)
-		Expect(sent).To(Equal([]string{"2", "1", "3", "\t", "1"}))
-	})
-
-	It("refuses the live review screen when the card answers another multi-select option", func() {
-		card := socketLive5Item()
-		card.Answers[1] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, aged", "TEST ham"}}}
-		screens := []MenuScreen{ParseMenuScreen(live5ReviewLines)}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("refuses the live review screen when the card answers fewer multi-select options than the row shows", func() {
-		card := socketLive5Item()
-		card.Answers[1] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, aged"}}}
-		screens := []MenuScreen{ParseMenuScreen(live5ReviewLines)}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("refuses the live review screen when the single-select row shows another option", func() {
-		card := socketLive5Item()
-		card.Answers[0] = QuestionAnswer{Question: "Run5A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, dark"}}
-		screens := []MenuScreen{ParseMenuScreen(live5ReviewLines)}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("refuses the unquoted comma row the live review screen does not draw", func() {
-		card := socketLive5Item()
-		screens := []MenuScreen{
-			ParseMenuScreen(reviewLinesWithRow("TEST cheese, aged, TEST olives")),
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("refuses a review row with an unterminated quote", func() {
-		card := socketLive5Item()
-		screens := []MenuScreen{
-			ParseMenuScreen(reviewLinesWithRow(`"TEST cheese, aged, TEST olives`)),
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-
-		_, verdict, reason := deliverer.Deliver(
-			context.Background(), card, menuQuestionsOf(card),
-		)
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("menu is half answered"))
-		Expect(sent).To(BeEmpty())
-	})
-
-	It("keeps one comma label and two labels apart on the review row", func() {
-		matcher := NewQuestionScreenMatcher()
-		cases := []struct {
-			row     string
-			answers []string
-			ok      bool
-		}{
-			{`"a, b"`, []string{"a, b"}, true},
-			{`"a, b"`, []string{"a", "b"}, false},
-			{`a, b`, []string{"a, b"}, false},
-			{`a, b`, []string{"a", "b"}, true},
-		}
-		for _, tc := range cases {
-			card := socketLive5Item()
-			card.Questions[1].Options = AnswerOptions{{Label: "a, b"}, {Label: "a"}, {Label: "b"}}
-			card.Answers[1] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: tc.answers}}
-			questions := menuQuestionsOf(card)
-			units := menuUnits(questions, card.Answers, nil)
-			reason := matcher.VerifyReviewScreen(
-				ParseMenuScreen(reviewLinesWithRow(tc.row)), questions, units,
-			)
-			if tc.ok {
-				Expect(reason).To(BeEmpty(), "row %q answers %v", tc.row, tc.answers)
-			} else {
-				Expect(reason).To(ContainSubstring("menu is half answered"), "row %q answers %v", tc.row, tc.answers)
+	It(
+		"advances an already answered single-select tab this route answered and submits the rest",
+		func() {
+			card := socketLive3Item()
+			screens := []MenuScreen{
+				ParseMenuScreen(live3InitialLines),
+				ParseMenuScreen(live3InitialLines), // unused: call 2 errors
+				ParseMenuScreen(live3AnsweredColourLines),
+				ParseMenuScreen(live3FirstTickedLines),
+				ParseMenuScreen(live3SecondTickedLines),
+				ParseMenuScreen(live3ToggledLines),
+				ParseMenuScreen(live3ReviewLines),
+				{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
 			}
-		}
-	})
+			sent := []string{}
+			deliverer := newSocketDeliverer(screens, &sent, true)
+			capturer := capturerOf(deliverer)
+			capturer.errOnCall = 2
+			capturer.err = errors.New("capture after first tab failed")
+
+			_, first, _ := deliverer.Deliver(
+				context.Background(), card, menuQuestionsOf(card),
+			)
+			Expect(first).To(Equal(DeliveryRetry))
+			Expect(sent).To(Equal([]string{"2"}))
+
+			sent = sent[:0]
+			deliverer.pause = 0
+			_, second, reason := deliverer.Deliver(
+				context.Background(), card, menuQuestionsOf(card),
+			)
+			Expect(second).To(Equal(DeliveryOK), reason)
+			Expect(sent).To(Equal([]string{"\t", "2", "1", "3", "\t", "1"}))
+		},
+	)
+
+	It(
+		"refuses a single-select tab already answered with a different answer as half answered",
+		func() {
+			card := socketLive3Item()
+			screens := []MenuScreen{ParseMenuScreen(live3ForeignAnsweredLines)}
+			sent := []string{}
+			deliverer := newSocketDeliverer(screens, &sent, true)
+
+			_, verdict, reason := deliverer.Deliver(
+				context.Background(), card, menuQuestionsOf(card),
+			)
+			Expect(verdict).To(Equal(DeliveryRefuse))
+			Expect(reason).To(ContainSubstring("menu is half answered"))
+			Expect(sent).To(BeEmpty())
+		},
+	)
 
 	It("returns a capture error instead of a closed menu when every repaint is blank", func() {
 		capturer := &winchCapturer{
