@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.5
 
 - fix: **the sweep gate classifier emits `defer due` when a task's `defer_date` comes due.** `pkg/sweep-gate-classify.go` `sweepGateSnapshotTask` gains `Deferred` (from `sweepGateIsDeferred(now, task.DeferDate)` — the same date/instant rule as claude-supervisor's `sweepgate.IsDeferred`), `sweepGateRowEvents` appends `defer due: <name>` on a deferred→due crossing, and `SweepGateTask.DeferDate` is read from vault-api's `defer_date_raw` (`pkg/vaultapi/client.go` `TaskItem.DeferDateRaw`, `pkg/sweep-gate-resolve.go`). Tests: `pkg/sweep-gate-classify_internal_test.go` (`defer due` event; `sweepGateIsDeferred` date/instant/empty cases). Task: 950a0c7c-252e-4ed2-8dcf-39433b873f35
 
