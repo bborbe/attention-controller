@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.9
 
 - fix: **two deliveries no longer type into one session at the same time.** The answer arm and the manager wake job share one pane carrier but ran without a common turn, so a board answer and a gate line could land in one composer back to back. Neither job recognised the joined text as its own line, no Enter was sent, and the pane refused every later delivery until someone pressed Enter by hand (five cases in the controller log between 2026-12-22 and 2026-12-29, each a board answer joined to a gate line). `TypeIntoPane` now takes a per-session typing turn over its whole sequence, on the WezTerm and the dtach route, and the menu arm holds the same turn for its key sequence (`PaneLocator.AcquireTyping`). A contender types nothing and gets the new verdict `busy`: a board answer stays pending without an attempt record, a menu answer spends no retry, a compact sequence keeps its position, a wake gets its allowance back and keeps an earlier unproven line, and a gate transition that was not typed, for a busy session or any other reason, is kept and typed on a later pass. A composer that already holds two joined lines is not recovered by this change. Task: 176fb960-5dfd-4af1-a9cb-61e3bfd1e35f
 
