@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.13
 
 - fix: **a composer that holds several of the controller's own lines with nothing between them is submitted with exactly one Enter.** The typed-line record kept only the last line, so a board answer and a gate line joined in one composer matched neither delivery, and every later delivery was refused until someone pressed Enter by hand. The record now also keeps up to three lines typed before the last one (`earlier`, additive, survives a restart), and a composer whose text is byte-exactly two or more of them in any order is recognised on the WezTerm and the dtach route. Directly before the one Enter the composer is read again and every answer in it is re-read against its card; one answer that no longer waits, one line already in the transcript, a slash command, an answer without a card, or an Enter that cannot be recorded first sends no key. The Enter is never repeated, and the deliveries count as delivered only once the transcript holds every line. A composer with any added, missing or changed character stays foreign text and is not touched. The submit-intent reconcile lets such a composer through to the carrier instead of calling it someone else's text. A composer joined before this version has only its last line on record and still needs a manual Enter. Also: a refusal that follows an earlier Enter for the same line (the answer no longer waits, or the next Enter could not be recorded) no longer says `no Enter sent`. Task: 176fb960-5dfd-4af1-a9cb-61e3bfd1e35f
 
