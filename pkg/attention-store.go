@@ -349,6 +349,16 @@ type AttentionStore interface {
 		hasOffset bool,
 	) error
 
+	// RecordSubmitIntentEnter marks the submit-intent as having sent an Enter
+	// for its line, keeping "typed" and "Enter sent" apart.
+	RecordSubmitIntentEnter(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+
 	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.
 	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
 
