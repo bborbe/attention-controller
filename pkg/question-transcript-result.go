@@ -101,16 +101,41 @@ func (c *questionTranscriptChecker) QuestionEnded(
 	// A session positively gone (SessionEnd, or a hard kill that wrote none)
 	// closes its question cards. IsLive fails open on an unreadable registry, so
 	// false is only ever a positive gone answer.
-	if c.liveness != nil && !c.liveness.IsLive(ctx, sessionID) {
+	if c.liveness != nil && !c.sessionLive(ctx, sessionID) {
 		return QuestionSessionEndedCloseReason, true
 	}
 	return "", false
+}
+
+// sessionLive reports whether the session, or the newest session that
+// continued it on a clear chain, is live. A session that continued under a new
+// id is live while the new id is; an unclear chain is not followed.
+func (c *questionTranscriptChecker) sessionLive(ctx context.Context, sessionID string) bool {
+	if c.liveness.IsLive(ctx, sessionID) {
+		return true
+	}
+	reader, ok := c.transcripts.(continuationChainReader)
+	if !ok {
+		return false
+	}
+	chain := reader.ContinuationChain(sessionID)
+	if !chain.Clear || len(chain.Segments) == 0 {
+		return false
+	}
+	newest := chain.Segments[len(chain.Segments)-1]
+	return newest.SessionID != sessionID && c.liveness.IsLive(ctx, newest.SessionID)
 }
 
 // transcriptResult reads the session's transcript and returns the reason when
 // it holds a tool_result for the card's AskUserQuestion call. A missing or
 // unreadable transcript proves nothing: it logs and returns false so the card
 // stays open.
+//
+// ⚠️ A session continued under a new id keeps the conversation in the new
+// session's transcript; the old transcript ends with the `continued-in`
+// record. The result is therefore searched in the chain's transcripts, newest
+// first — never in an unclear chain, so another conversation's result is never
+// attributed to this card.
 func (c *questionTranscriptChecker) transcriptResult(
 	item Item,
 	sessionID string,
@@ -118,8 +143,8 @@ func (c *questionTranscriptChecker) transcriptResult(
 	if c.transcripts == nil {
 		return "", false
 	}
-	path := c.transcripts.Paths()[sessionID]
-	if path == "" {
+	paths := c.transcriptPaths(sessionID)
+	if len(paths) == 0 {
 		glog.V(2).Infof(
 			"question-transcript: no transcript for session %s item %s (keeping open)",
 			sessionID,
@@ -127,20 +152,57 @@ func (c *questionTranscriptChecker) transcriptResult(
 		)
 		return "", false
 	}
-	result, ok, err := c.scanner.lookup(path, item)
-	if err != nil {
-		glog.Warningf(
-			"question-transcript: read %s failed for item %s: %v (keeping open)",
-			path,
-			item.ItemID,
-			err,
-		)
-		return "", false
+	for _, path := range paths {
+		result, ok, err := c.scanner.lookup(path, item)
+		if err != nil {
+			glog.Warningf(
+				"question-transcript: read %s failed for item %s: %v (keeping open)",
+				path,
+				item.ItemID,
+				err,
+			)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		return questionResultReason(result), true
 	}
+	return "", false
+}
+
+// transcriptPaths returns the transcripts to search: the session's own, then
+// every session that continued it, newest first. A chain that could not be
+// followed unambiguously is not walked — only the session's own transcript is
+// searched, so an unclear chain never attributes another conversation's result.
+func (c *questionTranscriptChecker) transcriptPaths(sessionID string) []string {
+	if paths := c.continuationPaths(sessionID); len(paths) > 0 {
+		return paths
+	}
+	if own := c.transcripts.Paths()[sessionID]; own != "" {
+		return []string{own}
+	}
+	return nil
+}
+
+// continuationPaths returns the chain's transcripts, newest first, on a clear
+// chain; nil when the chain cannot be followed or holds no readable path.
+func (c *questionTranscriptChecker) continuationPaths(sessionID string) []string {
+	reader, ok := c.transcripts.(continuationChainReader)
 	if !ok {
-		return "", false
+		return nil
 	}
-	return questionResultReason(result), true
+	chain := reader.ContinuationChain(sessionID)
+	if !chain.Clear {
+		return nil
+	}
+	paths := make([]string, 0, len(chain.Segments))
+	for i := len(chain.Segments) - 1; i >= 0; i-- {
+		if chain.Segments[i].Path != "" {
+			paths = append(paths, chain.Segments[i].Path)
+		}
+	}
+	return paths
 }
 
 // questionResultReason names the close reason from a tool_result's text. The

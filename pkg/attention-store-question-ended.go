@@ -287,6 +287,13 @@ func (a *attentionStore) answerReachedTranscript(item *Item) bool {
 		return false
 	}
 	zero := int64(0)
+	// ⚠️ A session continued under a new id keeps the conversation in the new
+	// session's transcript; the old transcript ends with the `continued-in`
+	// record. Reading only the old transcript misses an answer that reached the
+	// continued session, and the held answer is then marked failed.
+	if reader, ok := a.transcriptLineReader.(continuationProofReader); ok {
+		return reader.HoldsLineAcrossContinuation(sessionID, line, &zero, "", time.Time{})
+	}
 	// ⚠️ Resolve the transcript path from the cached Paths() snapshot and scan
 	// that path: HoldsLine calls Path, which globs every project directory on
 	// each call, and the reconciler asks this for every held card every 15 s.

@@ -97,6 +97,18 @@ type continuationProofReader interface {
 	OffsetAcrossContinuation(sessionID string) (transcriptProofMark, bool)
 }
 
+// continuationChainReader is the optional chain read for callers that need the
+// transcripts themselves, not only a line answer (the question-ended check).
+// A reader that does not implement it keeps the single-transcript behaviour.
+type continuationChainReader interface {
+	ContinuationChain(sessionID string) transcriptChain
+}
+
+// ContinuationChain implements continuationChainReader.
+func (r *transcriptReader) ContinuationChain(sessionID string) transcriptChain {
+	return r.continuationChain(sessionID)
+}
+
 // holdsLineAcrossContinuation is the delivery proof's transcript read: it uses
 // the continuation-aware reader when the reader implements it and falls back to
 // HoldsLine for a reader that does not (test fakes).
@@ -278,6 +290,50 @@ func parseContinuedInRecord(raw []byte) (string, time.Time, bool, bool) {
 		return "", time.Time{}, false, true
 	}
 	return id, ts, true, false
+}
+
+// continuationEndReader is the optional read: whether a session's transcript
+// ends with a `continued-in` record to nextID and has no later events. A
+// reader that does not implement it leaves the parked-session proof off.
+type continuationEndReader interface {
+	ContinuationEndsAt(sessionID string, nextID string) bool
+}
+
+// ContinuationEndsAt implements continuationEndReader: the session's transcript
+// ends with a `continued-in` record naming nextID and no record follows it.
+func (r *transcriptReader) ContinuationEndsAt(sessionID string, nextID string) bool {
+	if sessionID == "" || nextID == "" {
+		return false
+	}
+	path := r.Path(sessionID)
+	if path == "" {
+		return false
+	}
+	tail, ok := readTranscriptTail(path, transcriptContinuationTailBytes)
+	if !ok {
+		return false
+	}
+	return transcriptEndsWithContinuedIn(tail, nextID)
+}
+
+// transcriptEndsWithContinuedIn reports whether the transcript tail's last
+// record is a `continued-in` naming nextID: the transcript stopped at the
+// continuation and has no later events. A torn or non-continued-in last record
+// answers false — the caller then refuses rather than redirecting.
+func transcriptEndsWithContinuedIn(tail []byte, nextID string) bool {
+	lines := bytes.Split(tail, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		raw := bytes.TrimSpace(lines[i])
+		if len(raw) == 0 {
+			continue
+		}
+		id, _, ok, _ := parseContinuedInRecord(raw)
+		if !ok {
+			return false
+		}
+		return id == nextID
+	}
+	return false
 }
 
 // HoldsLineAcrossContinuation implements continuationProofReader.
