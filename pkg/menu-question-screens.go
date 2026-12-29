@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -383,7 +384,7 @@ func (m *questionScreenMatcher) verifyReviewAnswerRows(
 			return "review screen shows no row for " + questionName(question.Tab) +
 				"; nothing submitted"
 		}
-		if !m.reviewRowMatches(unit, row) {
+		if !m.reviewRowMatches(question, unit, row) {
 			return "menu is half answered: review screen shows " +
 				questionName(question.Tab) + " = " + strconv.Quote(row.text) +
 				" but the card answers " + strconv.Quote(answerLabelText(unit)) +
@@ -429,43 +430,176 @@ func reviewTabRowSplit(line string) (tab, value string, ok bool) {
 }
 
 // reviewRowMatches reports whether the review row shows exactly the answer's
-// labels (comma-separated on the live layout), in any order.
-func (m *questionScreenMatcher) reviewRowMatches(unit *Answer, row reviewAnswerRow) bool {
-	labels := unit.Values
-	if len(labels) == 0 {
-		labels = []string{unit.Value}
-	}
-	norm := make([]string, 0, len(labels))
-	for _, label := range labels {
-		norm = append(norm, strings.ToLower(normalizeMenuLabel(label)))
-	}
+// labels as the live review screen draws them. A single-select answer shows
+// its label as it is, commas included (`Run5A:  TEST green, light`). A
+// multi-select answer joins the labels with ", " and wraps a label that
+// itself contains a comma in double quotes (`TEST Long Tab:  "TEST cheese,
+// aged", TEST olives`, measured live on Claude Code 2.1.358), so one label
+// with a comma and two labels stay distinguishable (`"a, b"` is one label,
+// `a, b` is two).
+//
+// A label carrying a double quote may be drawn unchanged, backslash-escaped
+// or quoted — the live screen's exact treatment of a quote is not proven — so
+// the row is checked against the QUESTION'S options: the row is accepted only
+// when exactly ONE distinct set of option labels produces it under the
+// possible drawings, and that set equals the answer's label set. A row another
+// selection could also have drawn is refused rather than guessed: submitting
+// it would send a selection the operator did not make.
+//
+// Without an option list there is nothing to compare the row against: a row
+// carrying a double quote is refused, and a row without one keeps the proven
+// drawing rule against the answer's own labels.
+func (m *questionScreenMatcher) reviewRowMatches(
+	question MenuQuestion,
+	unit *Answer,
+	row reviewAnswerRow,
+) bool {
 	got := strings.ToLower(normalizeMenuLabel(row.text))
-	return matchReviewLabels(got, norm)
+	if len(unit.Values) == 0 {
+		return got == strings.ToLower(normalizeMenuLabel(unit.Value))
+	}
+	want := make([]string, 0, len(unit.Values))
+	for _, label := range unit.Values {
+		want = append(want, strings.ToLower(normalizeMenuLabel(label)))
+	}
+	options := make([]string, 0, len(question.Labels))
+	for _, label := range question.Labels {
+		options = append(options, strings.ToLower(normalizeMenuLabel(label)))
+	}
+	if len(options) == 0 {
+		if strings.Contains(got, `"`) {
+			return false
+		}
+		return reviewRowUniqueSelection(got, want, want, false)
+	}
+	return reviewRowUniqueSelection(got, options, want, true)
 }
 
-// matchReviewLabels reports whether got is the labels joined with ", " in any
-// order. The row is never split at commas: a label may itself contain a comma
-// ("TEST red, blue"), so each label is matched whole at the start of the
-// remaining text, backtracking when two labels share a prefix.
-func matchReviewLabels(got string, labels []string) bool {
-	if len(labels) == 0 {
-		return got == ""
-	}
-	if len(labels) == 1 {
-		return got == labels[0]
-	}
-	for i, label := range labels {
-		if !strings.HasPrefix(got, label+", ") {
-			continue
+// reviewRowWalkLimit bounds the combinations examined for one row: an
+// ambiguous row is refused anyway, and a question with many options must not
+// turn the check into an unbounded search. A row that needs more steps than
+// this is refused rather than guessed.
+const reviewRowWalkLimit = 512
+
+// reviewRowUniqueSelection reports whether exactly one distinct set of the
+// option labels produces row under the possible drawings, and that set equals
+// the answer's set. When rejectDuplicates is set, two option labels that
+// normalize to the same text cannot be told apart and the row is refused.
+func reviewRowUniqueSelection(
+	row string,
+	options []string,
+	want []string,
+	rejectDuplicates bool,
+) bool {
+	if rejectDuplicates {
+		seen := make(map[string]struct{}, len(options))
+		for _, option := range options {
+			if _, dup := seen[option]; dup {
+				return false
+			}
+			seen[option] = struct{}{}
 		}
-		remaining := make([]string, 0, len(labels)-1)
-		remaining = append(remaining, labels[:i]...)
-		remaining = append(remaining, labels[i+1:]...)
-		if matchReviewLabels(got[len(label)+2:], remaining) {
-			return true
-		}
+	}
+	search := &reviewRowSearch{
+		row:     row,
+		options: options,
+		sets:    map[string]struct{}{},
+	}
+	search.walk(make([]bool, len(options)), 0, 0, nil)
+	if search.truncated || len(search.sets) != 1 {
+		return false
+	}
+	for key := range search.sets {
+		return key == reviewLabelSetKey(want)
 	}
 	return false
+}
+
+// reviewRowSearch walks the combinations of option labels whose drawings
+// produce the row, collecting the distinct label SETS that do.
+type reviewRowSearch struct {
+	row     string
+	options []string
+	sets    map[string]struct{}
+	steps   int
+	// truncated reports that the walk stopped at the step limit, so the sets
+	// collected so far do not cover every combination and the row is refused.
+	truncated bool
+}
+
+// walk explores the options not yet used whose drawing matches row at pos.
+// It stops at a second distinct set or at reviewRowWalkLimit steps.
+func (s *reviewRowSearch) walk(used []bool, pos, placed int, chosen []string) {
+	if len(s.sets) > 1 || s.truncated {
+		return
+	}
+	if s.steps >= reviewRowWalkLimit {
+		s.truncated = true
+		return
+	}
+	s.steps++
+	if pos == len(s.row) {
+		if placed > 0 {
+			s.sets[reviewLabelSetKey(chosen)] = struct{}{}
+		}
+		return
+	}
+	sep := ""
+	if placed > 0 {
+		sep = ", "
+	}
+	for i, option := range s.options {
+		if used[i] {
+			continue
+		}
+		used[i] = true
+		for _, drawn := range reviewLabelDrawings(option) {
+			piece := sep + drawn
+			if strings.HasPrefix(s.row[pos:], piece) {
+				next := append(append([]string(nil), chosen...), option)
+				s.walk(used, pos+len(piece), placed+1, next)
+			}
+		}
+		used[i] = false
+	}
+}
+
+// reviewLabelSetKey names a label set independent of order.
+func reviewLabelSetKey(labels []string) string {
+	sorted := append([]string(nil), labels...)
+	sort.Strings(sorted)
+	return strings.Join(sorted, "\x00")
+}
+
+// reviewLabelDrawings returns the distinct strings the live review screen may
+// draw for one label: a label containing a comma is drawn wrapped in double
+// quotes (proven on the live screen); a label with neither a comma nor a
+// quote is drawn as it is; a label carrying a double quote may be drawn
+// unchanged, backslash-escaped, quoted or quoted-and-escaped, because the
+// screen's exact treatment of a quote is not proven.
+func reviewLabelDrawings(label string) []string {
+	escaped := strings.ReplaceAll(label, `"`, `\"`)
+	candidates := make([]string, 0, 4)
+	switch {
+	case strings.Contains(label, ","):
+		candidates = append(candidates, `"`+label+`"`, `"`+escaped+`"`)
+	case strings.Contains(label, `"`):
+		candidates = append(
+			candidates, label, escaped, `"`+label+`"`, `"`+escaped+`"`,
+		)
+	default:
+		candidates = append(candidates, label)
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		if _, ok := seen[candidate]; ok {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		out = append(out, candidate)
+	}
+	return out
 }
 
 // answerLabelText renders an answer's labels for a refusal reason.

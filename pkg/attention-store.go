@@ -1334,6 +1334,16 @@ type HistoryFilter struct {
 	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
 	// `dnfc19wabg5s2` as well.
 	RequestID string
+	// QuestionID keeps items whose `question_id` is exactly this — the question's
+	// own id (the hook's content-hash event key or the tool-use id), not the
+	// store's item id.
+	//
+	// ⚠️ It exists because a hook-created question item carries a content hash as
+	// its `dedup_key` and the question id only in `question_id`, so a
+	// DedupKeyPrefix lookup misses it entirely. It is an EXACT match for the same
+	// reason RequestID is: a prefix would answer a lookup for one question with
+	// another sharing its first characters.
+	QuestionID string
 	// AnsweredFrom keeps items whose `answered_at` is at or after this instant
 	// (inclusive). An unanswered item carries no `answered_at` and never matches
 	// a time-narrowed read. Absent means unbounded on the lower side.

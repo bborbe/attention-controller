@@ -1403,7 +1403,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
-	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore, liveness); err != nil {
+	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore, liveness, notifier); err != nil {
 		return err
 	}
 	return a.addInProcessJobs(

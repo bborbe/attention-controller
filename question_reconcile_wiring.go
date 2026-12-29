@@ -26,6 +26,7 @@ func (a *application) addQuestionReconcile(
 	store pkg.AttentionStore,
 	records pkg.SessionRecordService,
 	liveness pkg.SessionLivenessChecker,
+	notifier pkg.AttentionChangeNotifier,
 ) error {
 	if a.ProbeMode {
 		return nil
@@ -34,15 +35,10 @@ func (a *application) addQuestionReconcile(
 	if err != nil {
 		return err
 	}
-	var questionEnded pkg.QuestionEndedChecker
-	transcriptRoot, err := defaultTranscriptRoot(ctx)
+	questionEnded, err := a.newQuestionEndedChecker(ctx, liveness)
 	if err != nil {
 		return err
 	}
-	questionEnded = pkg.NewQuestionTranscriptChecker(
-		pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
-		liveness,
-	)
 	runner.Add(ctx, pkg.NewQuestionReconcileJob(
 		store,
 		records,
@@ -58,6 +54,27 @@ func (a *application) addQuestionReconcile(
 		// A held card's session seen alive again clears `session_ended_at`, so a
 		// second end starts a new wait for the session to come back.
 		pkg.WithQuestionReconcileLiveness(liveness),
+		// A record question the transcript proves over wakes the board so its
+		// record card leaves even when no store item exists to close.
+		pkg.WithQuestionReconcileNotifier(notifier),
 	))
 	return nil
+}
+
+// newQuestionEndedChecker builds the transcript-backed question-ended checker
+// the reconciler and the board handlers share. The transcript root resolves the
+// same way for both, so a card the reconciler closes and a record card the board
+// omits read the same evidence.
+func (a *application) newQuestionEndedChecker(
+	ctx context.Context,
+	liveness pkg.SessionLivenessChecker,
+) (pkg.QuestionEndedChecker, error) {
+	transcriptRoot, err := defaultTranscriptRoot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return pkg.NewQuestionTranscriptChecker(
+		pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
+		liveness,
+	), nil
 }
