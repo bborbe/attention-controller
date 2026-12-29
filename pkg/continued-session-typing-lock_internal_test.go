@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -150,6 +151,9 @@ var _ = Describe("two deliveries of a continued session at the same moment", fun
 		go func() {
 			defer GinkgoRecover()
 			defer wg.Done()
+			// ⚠️ If the first delivery returns before typing, beforeText never
+			// runs: release the second goroutine so the spec cannot hang.
+			defer func() { startOnce.Do(func() { close(started) }) }()
 			oldVerdict, _ = carrier.TypeIntoPane(
 				ctx, &PaneDelivery{SessionID: oldID, StoreItemID: storeID}, "allow", false,
 			)
@@ -163,7 +167,13 @@ var _ = Describe("two deliveries of a continued session at the same moment", fun
 				ctx, &PaneDelivery{SessionID: newID, StoreItemID: storeID}, "allow", false,
 			)
 		}()
-		wg.Wait()
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			Fail("the two deliveries did not finish within 10 s")
+		}
 		box.beforeText, box.afterText = nil, nil
 
 		Expect([]DeliveryVerdict{oldVerdict, newVerdict}).To(ConsistOf(DeliveryOK, DeliveryBusy))

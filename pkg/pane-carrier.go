@@ -303,15 +303,25 @@ func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
 // newest id of the asker's continuation chain on a clear chain, the session's
 // own id otherwise.
 func (c *paneCarrier) typingKey(sessionID string) string {
+	key, _ := c.continuationLockKey(sessionID)
+	return key
+}
+
+// continuationLockKey resolves the session id the typing turn and the parked
+// redirect share: the newest id of the session's continuation chain on a clear
+// chain, the session's own id otherwise. clear is false when the chain could
+// not be followed unambiguously — the parked redirect then refuses, and the
+// typing turn keeps the session's own id, so nothing is typed.
+func (c *paneCarrier) continuationLockKey(sessionID string) (key string, clear bool) {
 	reader, ok := c.transcripts.(continuationChainReader)
 	if !ok {
-		return sessionID
+		return sessionID, false
 	}
 	chain := reader.ContinuationChain(sessionID)
 	if !chain.Clear || len(chain.Segments) == 0 {
-		return sessionID
+		return sessionID, false
 	}
-	return chain.Segments[len(chain.Segments)-1].SessionID
+	return chain.Segments[len(chain.Segments)-1].SessionID, true
 }
 
 // PaneCarrierAndLocator is what NewPaneCarrier returns: the prose carrier plus
@@ -1298,20 +1308,34 @@ func (c *paneCarrier) resolveDeliveryPane(
 // exactly one record naming parkedJobId == sessionID, an alive process and a
 // matching start time; the parked session's transcript ends with a
 // `continued-in` to sessionID and has no later events.
-func (c *paneCarrier) parkedSessionFor(ctx context.Context, sessionID string) (string, bool) {
+func (c *paneCarrier) parkedSessionFor(
+	ctx context.Context,
+	sessionID string,
+) (string, ParkedSessionState) {
 	lookup, ok := c.writer.(ParkedSessionLookup)
 	if !ok {
-		return "", false
+		return "", ParkedSessionNotFound
 	}
-	entry, ok := lookup.ParkedSessionFor(ctx, sessionID)
-	if !ok || entry.SessionID == "" {
-		return "", false
+	entry, state := lookup.ParkedSessionFor(ctx, sessionID)
+	if state != ParkedSessionFound {
+		return "", state
+	}
+	if entry.SessionID == "" {
+		return "", ParkedSessionNotFound
+	}
+	// ⚠️ The chain must be clear and end at this session — the same resolution
+	// the typing turn uses (continuationLockKey). Otherwise the parked redirect
+	// and the typing turn could disagree on an unclear chain, and two
+	// deliveries could type at once.
+	key, clear := c.continuationLockKey(entry.SessionID)
+	if !clear || key != sessionID {
+		return "", ParkedSessionNotFound
 	}
 	endReader, ok := c.transcripts.(continuationEndReader)
 	if !ok || !endReader.ContinuationEndsAt(entry.SessionID, sessionID) {
-		return "", false
+		return "", ParkedSessionNotFound
 	}
-	return entry.SessionID, true
+	return entry.SessionID, ParkedSessionFound
 }
 
 // parkedDeliveryPane resolves a continued session's delivery target when its
@@ -1325,8 +1349,12 @@ func (c *paneCarrier) parkedDeliveryPane(
 	ctx context.Context,
 	delivery *PaneDelivery,
 ) (DeliveryVerdict, int, string, bool) {
-	parked, ok := c.parkedSessionFor(ctx, delivery.SessionID)
-	if !ok {
+	parked, state := c.parkedSessionFor(ctx, delivery.SessionID)
+	if state == ParkedSessionLookupFailed {
+		return DeliveryRetry, 0,
+			"parked-session lookup failed for session " + shortID(delivery.SessionID) + " — retrying", true
+	}
+	if state != ParkedSessionFound {
 		return "", 0, "", false
 	}
 	if !c.transcripts.AtPrompt(delivery.SessionID) {
@@ -1335,7 +1363,16 @@ func (c *paneCarrier) parkedDeliveryPane(
 				" is mid-turn (the live transcript has no turn end after its last activity) — no keystroke sent", true
 	}
 	want, ttyState := c.lookupSessionTTY(ctx, parked)
-	if ttyState != SessionTTYFound || want == "" {
+	switch ttyState {
+	case SessionTTYLookupFailed:
+		// ⚠️ A failed lookup is a failed READ, not a tty-less session: retry on
+		// the next cycle instead of refusing the answer.
+		return DeliveryRetry, 0,
+			"terminal lookup failed for session " + shortID(parked) + " — retrying", true
+	case SessionTTYNoTerminal:
+		return "", 0, "", false
+	}
+	if want == "" {
 		return "", 0, "", false
 	}
 	if res := c.writer.SessionPane(ctx, parked); res.Found {
