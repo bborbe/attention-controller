@@ -934,7 +934,7 @@ type AttentionStore struct {
 		result1 *pkg.DeliveryAttempt
 		result2 error
 	}
-	RecordSubmitIntentStub        func(context.Context, pkg.ItemID, string, int64, bool) error
+	RecordSubmitIntentStub        func(context.Context, pkg.ItemID, string, int64, bool, string) error
 	recordSubmitIntentMutex       sync.RWMutex
 	recordSubmitIntentArgsForCall []struct {
 		arg1 context.Context
@@ -942,6 +942,7 @@ type AttentionStore struct {
 		arg3 string
 		arg4 int64
 		arg5 bool
+		arg6 string
 	}
 	recordSubmitIntentReturns struct {
 		result1 error
@@ -949,7 +950,7 @@ type AttentionStore struct {
 	recordSubmitIntentReturnsOnCall map[int]struct {
 		result1 error
 	}
-	RecordSubmitIntentEnterStub        func(context.Context, pkg.ItemID, string, int64, bool) error
+	RecordSubmitIntentEnterStub        func(context.Context, pkg.ItemID, string, int64, bool, string) error
 	recordSubmitIntentEnterMutex       sync.RWMutex
 	recordSubmitIntentEnterArgsForCall []struct {
 		arg1 context.Context
@@ -957,6 +958,7 @@ type AttentionStore struct {
 		arg3 string
 		arg4 int64
 		arg5 bool
+		arg6 string
 	}
 	recordSubmitIntentEnterReturns struct {
 		result1 error
@@ -5383,7 +5385,7 @@ func (fake *AttentionStore) RecordAttemptWithReasonReturnsOnCall(i int, result1 
 	}{result1, result2}
 }
 
-func (fake *AttentionStore) RecordSubmitIntent(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 int64, arg5 bool) error {
+func (fake *AttentionStore) RecordSubmitIntent(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 int64, arg5 bool, arg6 string) error {
 	fake.recordSubmitIntentMutex.Lock()
 	ret, specificReturn := fake.recordSubmitIntentReturnsOnCall[len(fake.recordSubmitIntentArgsForCall)]
 	fake.recordSubmitIntentArgsForCall = append(fake.recordSubmitIntentArgsForCall, struct {
@@ -5392,13 +5394,14 @@ func (fake *AttentionStore) RecordSubmitIntent(arg1 context.Context, arg2 pkg.It
 		arg3 string
 		arg4 int64
 		arg5 bool
-	}{arg1, arg2, arg3, arg4, arg5})
+		arg6 string
+	}{arg1, arg2, arg3, arg4, arg5, arg6})
 	stub := fake.RecordSubmitIntentStub
 	fakeReturns := fake.recordSubmitIntentReturns
-	fake.recordInvocation("RecordSubmitIntent", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.recordInvocation("RecordSubmitIntent", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6})
 	fake.recordSubmitIntentMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2, arg3, arg4, arg5)
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6)
 	}
 	if specificReturn {
 		return ret.result1
@@ -5412,17 +5415,17 @@ func (fake *AttentionStore) RecordSubmitIntentCallCount() int {
 	return len(fake.recordSubmitIntentArgsForCall)
 }
 
-func (fake *AttentionStore) RecordSubmitIntentCalls(stub func(context.Context, pkg.ItemID, string, int64, bool) error) {
+func (fake *AttentionStore) RecordSubmitIntentCalls(stub func(context.Context, pkg.ItemID, string, int64, bool, string) error) {
 	fake.recordSubmitIntentMutex.Lock()
 	defer fake.recordSubmitIntentMutex.Unlock()
 	fake.RecordSubmitIntentStub = stub
 }
 
-func (fake *AttentionStore) RecordSubmitIntentArgsForCall(i int) (context.Context, pkg.ItemID, string, int64, bool) {
+func (fake *AttentionStore) RecordSubmitIntentArgsForCall(i int) (context.Context, pkg.ItemID, string, int64, bool, string) {
 	fake.recordSubmitIntentMutex.RLock()
 	defer fake.recordSubmitIntentMutex.RUnlock()
 	argsForCall := fake.recordSubmitIntentArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6
 }
 
 func (fake *AttentionStore) RecordSubmitIntentReturns(result1 error) {
@@ -5448,7 +5451,7 @@ func (fake *AttentionStore) RecordSubmitIntentReturnsOnCall(i int, result1 error
 	}{result1}
 }
 
-func (fake *AttentionStore) RecordSubmitIntentEnter(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 int64, arg5 bool) error {
+func (fake *AttentionStore) RecordSubmitIntentEnter(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 int64, arg5 bool, arg6 string) error {
 	fake.recordSubmitIntentEnterMutex.Lock()
 	ret, specificReturn := fake.recordSubmitIntentEnterReturnsOnCall[len(fake.recordSubmitIntentEnterArgsForCall)]
 	fake.recordSubmitIntentEnterArgsForCall = append(fake.recordSubmitIntentEnterArgsForCall, struct {
@@ -5457,13 +5460,14 @@ func (fake *AttentionStore) RecordSubmitIntentEnter(arg1 context.Context, arg2 p
 		arg3 string
 		arg4 int64
 		arg5 bool
-	}{arg1, arg2, arg3, arg4, arg5})
+		arg6 string
+	}{arg1, arg2, arg3, arg4, arg5, arg6})
 	stub := fake.RecordSubmitIntentEnterStub
 	fakeReturns := fake.recordSubmitIntentEnterReturns
-	fake.recordInvocation("RecordSubmitIntentEnter", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.recordInvocation("RecordSubmitIntentEnter", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6})
 	fake.recordSubmitIntentEnterMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2, arg3, arg4, arg5)
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6)
 	}
 	if specificReturn {
 		return ret.result1
@@ -5477,17 +5481,17 @@ func (fake *AttentionStore) RecordSubmitIntentEnterCallCount() int {
 	return len(fake.recordSubmitIntentEnterArgsForCall)
 }
 
-func (fake *AttentionStore) RecordSubmitIntentEnterCalls(stub func(context.Context, pkg.ItemID, string, int64, bool) error) {
+func (fake *AttentionStore) RecordSubmitIntentEnterCalls(stub func(context.Context, pkg.ItemID, string, int64, bool, string) error) {
 	fake.recordSubmitIntentEnterMutex.Lock()
 	defer fake.recordSubmitIntentEnterMutex.Unlock()
 	fake.RecordSubmitIntentEnterStub = stub
 }
 
-func (fake *AttentionStore) RecordSubmitIntentEnterArgsForCall(i int) (context.Context, pkg.ItemID, string, int64, bool) {
+func (fake *AttentionStore) RecordSubmitIntentEnterArgsForCall(i int) (context.Context, pkg.ItemID, string, int64, bool, string) {
 	fake.recordSubmitIntentEnterMutex.RLock()
 	defer fake.recordSubmitIntentEnterMutex.RUnlock()
 	argsForCall := fake.recordSubmitIntentEnterArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6
 }
 
 func (fake *AttentionStore) RecordSubmitIntentEnterReturns(result1 error) {

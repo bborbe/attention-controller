@@ -31,6 +31,14 @@ type PaneTypedLine struct {
 	At int64 `json:"at"`
 	// HasAt reports whether At is meaningful.
 	HasAt bool `json:"has_at"`
+	// AtSessionID is the session whose transcript file At was read from. Empty
+	// for a record written before this field existed — read as the session's own
+	// file.
+	AtSessionID string `json:"at_session_id,omitempty"`
+	// AtTime is when the byte mark At was taken. Empty for a record written
+	// before this field existed — such a mark from another file is treated as
+	// past the wait bound, so it never waits without end.
+	AtTime *libtime.DateTime `json:"at_time,omitempty"`
 	// StoreItemID is the card the line was typed for; empty for a wake line or
 	// a record written before this field existed.
 	StoreItemID string `json:"store_item_id,omitempty"`

@@ -31,6 +31,12 @@ type SubmitIntent struct {
 	Offset int64 `json:"offset"`
 	// HasOffset reports whether Offset is meaningful.
 	HasOffset bool `json:"has_offset"`
+	// OffsetSessionID is the session whose transcript file Offset was read from.
+	// A byte offset belongs to one file: when the session continued in a new id
+	// after the mark, the mark stays on the old file and is never applied to the
+	// new one. Empty for an intent persisted before this field existed — read as
+	// the asker's own file.
+	OffsetSessionID string `json:"offset_session_id,omitempty"`
 	// RecordedAt is when the intent was written.
 	RecordedAt libtime.DateTime `json:"recorded_at"`
 	// EnterSent records that an Enter was sent for this line. It is kept apart
@@ -48,23 +54,28 @@ type SubmitIntent struct {
 // ⚠️ It is a narrow interface on purpose: the pane carrier needs only this, so a
 // delivery does not depend on the whole attention store.
 type SubmitIntentStore interface {
-	// RecordSubmitIntent writes the intent BEFORE the Enter.
+	// RecordSubmitIntent writes the intent BEFORE the Enter. offsetSessionID is
+	// the session whose transcript file the byte mark was read from (empty for a
+	// pre-change mark, read as the asker's own file).
 	RecordSubmitIntent(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 	// RecordSubmitIntentEnter marks the intent as having sent an Enter for its
 	// line, keeping "typed" and "Enter sent" apart in the durable record. It
-	// creates the intent when none is recorded yet.
+	// creates the intent when none is recorded yet. offsetSessionID is the
+	// session whose transcript file the byte mark was read from.
 	RecordSubmitIntentEnter(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 	// SubmitIntent reads the intent, or nil when none is recorded.
 	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)

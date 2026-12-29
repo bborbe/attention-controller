@@ -8,6 +8,7 @@ import (
 	"context"
 	"regexp"
 	"strconv"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -39,11 +40,13 @@ func cardFromRenderedLine(line string) (string, string) {
 // It is persisted per pane (PaneTypedLine), so a restart restores it instead of
 // refusing the leftover as foreign text.
 type typedLine struct {
-	sessionID string
-	line      string
-	bare      bool
-	at        int64
-	hasAt     bool
+	sessionID   string
+	line        string
+	bare        bool
+	at          int64
+	hasAt       bool
+	atSessionID string
+	atTime      time.Time
 	// storeItemID and answerID name the card the line was typed for, so a
 	// stranded line is re-read against its OWN card before its Enter — an
 	// empty id means the line names no card (a wake line).
@@ -69,11 +72,16 @@ func (t typedLine) record() PaneTypedLine {
 		Bare:        t.bare,
 		At:          t.at,
 		HasAt:       t.hasAt,
+		AtSessionID: t.atSessionID,
 		StoreItemID: t.storeItemID,
 		AnswerID:    t.answerID,
 		EnterSent:   t.enterSent,
 		EntersSent:  t.enterCount,
 		JoinEntered: t.joinEntered,
+	}
+	if !t.atTime.IsZero() {
+		at := libtime.DateTime(t.atTime)
+		record.AtTime = &at
 	}
 	if !t.enterAt.Time().IsZero() {
 		at := t.enterAt
@@ -93,11 +101,15 @@ func typedLineOf(record PaneTypedLine) typedLine {
 		bare:        record.Bare,
 		at:          record.At,
 		hasAt:       record.HasAt,
+		atSessionID: record.AtSessionID,
 		storeItemID: record.StoreItemID,
 		answerID:    record.AnswerID,
 		enterSent:   record.EnterSent,
 		enterCount:  record.EntersSent,
 		joinEntered: record.JoinEntered,
+	}
+	if record.AtTime != nil {
+		typed.atTime = record.AtTime.Time()
 	}
 	if record.LastEnterAt != nil {
 		typed.enterAt = *record.LastEnterAt
@@ -291,17 +303,19 @@ func (c *paneCarrier) submitStranded(
 			" composer holds text this delivery did not type — no keystroke sent"
 	}
 	leftover := &PaneDelivery{
-		SessionID:         typed.sessionID,
-		Pane:              pane,
-		StoreItemID:       storeItemID,
-		AnswerID:          typed.answerID,
-		AnswerStamp:       answerStamp,
-		PendingLine:       typed.line,
-		PendingAt:         typed.at,
-		HasPendingAt:      typed.hasAt,
-		PendingEnterSent:  typed.enterSent,
-		PendingEnterCount: typed.enterCount,
-		PendingEnterAt:    typed.enterAt.Time(),
+		SessionID:          typed.sessionID,
+		Pane:               pane,
+		StoreItemID:        storeItemID,
+		AnswerID:           typed.answerID,
+		AnswerStamp:        answerStamp,
+		PendingLine:        typed.line,
+		PendingAt:          typed.at,
+		HasPendingAt:       typed.hasAt,
+		PendingAtSessionID: typed.atSessionID,
+		PendingAtTime:      typed.atTime,
+		PendingEnterSent:   typed.enterSent,
+		PendingEnterCount:  typed.enterCount,
+		PendingEnterAt:     typed.enterAt.Time(),
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {
