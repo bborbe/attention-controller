@@ -1360,6 +1360,12 @@ func (c *paneCarrier) parkedSessionFor(
 	return entry.SessionID, ParkedSessionFound
 }
 
+// ParkedSession reports whether an interactive session is parked on sessionID.
+func (c *paneCarrier) ParkedSession(ctx context.Context, sessionID string) ParkedSessionState {
+	_, state := c.parkedSessionFor(ctx, sessionID)
+	return state
+}
+
 // parkedDeliveryPane resolves a continued session's delivery target when its
 // own tty has no pane: the pane of the interactive session parked on it — the
 // only terminal that reaches the continued session.

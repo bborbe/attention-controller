@@ -32,14 +32,21 @@ type TabCarrier interface {
 	PaneCarrierAndLocator
 	DeliveryTargetDescriber
 	PaneComposerObserver
+	JoinedComposerReader
+	SetAnswerGuard(guard DeliveryAnswerGuard)
+	// ParkedSession reports whether an interactive session is parked on this one,
+	// which was continued under a new id.
+	ParkedSession(ctx context.Context, sessionID string) ParkedSessionState
 }
 
-// NewInboxCarrier creates a carrier that never types. Every message goes to the
-// session inbox of claude-wrapper, which delivers one at a time and proves it from
-// the session's transcript.
+// NewInboxCarrier creates a carrier that hands every message to the session inbox of
+// claude-wrapper, which delivers one at a time and proves it from the session's
+// transcript.
 //
-// panes answers everything that is not a delivery. Its TypeIntoPane is not used, not
-// even when the inbox cannot be reached: a message the inbox may have accepted would
+// panes answers everything that is not a delivery. It types in one case only: when an
+// interactive session is parked on the target. The terminal then belongs to one
+// session and the transcript to another, which the inbox cannot follow. It does not
+// type when the inbox cannot be reached: a message the inbox may have accepted would
 // arrive twice.
 func NewInboxCarrier(inbox SessionInbox, panes TabCarrier, sessions SessionEntryReader) PaneCarrierAndLocator {
 	return &inboxCarrier{TabCarrier: panes, inbox: inbox, sessions: sessions}
@@ -57,8 +64,11 @@ type inboxCarrier struct {
 	guard    DeliveryAnswerGuard
 }
 
-// SetAnswerGuard installs the guard that is asked before an answer is posted.
-func (c *inboxCarrier) SetAnswerGuard(guard DeliveryAnswerGuard) { c.guard = guard }
+// SetAnswerGuard installs the guard that is asked before an answer is posted or typed.
+func (c *inboxCarrier) SetAnswerGuard(guard DeliveryAnswerGuard) {
+	c.guard = guard
+	c.TabCarrier.SetAnswerGuard(guard)
+}
 
 // TypeIntoPane hands the message to the inbox. The name is the interface's.
 //
@@ -71,6 +81,12 @@ func (c *inboxCarrier) TypeIntoPane(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
+	switch c.ParkedSession(ctx, delivery.SessionID) {
+	case ParkedSessionFound:
+		return c.TabCarrier.TypeIntoPane(ctx, delivery, text, bare)
+	case ParkedSessionLookupFailed:
+		return DeliveryRetry, "parked-session lookup failed for session " + shortID(delivery.SessionID) + " — retrying"
+	}
 	verdict, reason := c.deliver(ctx, delivery, text, bare)
 	glog.V(2).Infof(
 		"carrier=session-inbox item=%s session=%s inbox_item=%s verdict=%s reason=%q",

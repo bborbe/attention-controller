@@ -89,10 +89,23 @@ func (w *inboxWrapper) texts() []string {
 type inboxPanes struct {
 	TabCarrier
 	verdict DeliveryVerdict
+	parked  ParkedSessionState
+	guard   *DeliveryAnswerGuard
 }
 
-func (inboxPanes) TypeIntoPane(context.Context, *PaneDelivery, string, bool) (DeliveryVerdict, string) {
+func (p inboxPanes) ParkedSession(context.Context, string) ParkedSessionState { return p.parked }
+
+func (p inboxPanes) SetAnswerGuard(guard DeliveryAnswerGuard) {
+	if p.guard != nil {
+		*p.guard = guard
+	}
+}
+
+func (p inboxPanes) TypeIntoPane(context.Context, *PaneDelivery, string, bool) (DeliveryVerdict, string) {
 	defer GinkgoRecover()
+	if p.parked == ParkedSessionFound {
+		return DeliveryOK, "typed into the parked session"
+	}
 	Fail("the inbox carrier must never type")
 	return "", ""
 }
@@ -137,6 +150,23 @@ var _ = Describe("inbox carrier", func() {
 		ctx = context.Background()
 		wrapper = &inboxWrapper{keys: map[string]int{}}
 		carrier = build("cli", DeliveryOK)
+	})
+
+	It("leaves a session with a parked one in front of it to the pane carrier", func() {
+		var guard DeliveryAnswerGuard
+		for _, bare := range []bool{false, true} {
+			carrier.TabCarrier = inboxPanes{parked: ParkedSessionFound, guard: &guard}
+			verdict, reason := carrier.TypeIntoPane(ctx, answer(), "yes", bare)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(Equal("typed into the parked session"))
+			carrier.TabCarrier = inboxPanes{parked: ParkedSessionLookupFailed, guard: &guard}
+			verdict, reason = carrier.TypeIntoPane(ctx, answer(), "yes", bare)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("lookup failed"))
+		}
+		Expect(wrapper.bodies).To(BeEmpty())
+		carrier.SetAnswerGuard(inboxGuard(true))
+		Expect(guard).To(Equal(inboxGuard(true)))
 	})
 
 	It("posts an answer once and is ok only when the session has it", func() {
