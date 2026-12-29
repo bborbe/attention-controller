@@ -7,8 +7,11 @@ package pkg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -176,6 +179,192 @@ func socketLiveMultiQuestionItem() Item {
 	card.Answers = Answers{
 		{Question: "Run2A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST green"}},
 		{Question: "Run2B", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST large"}},
+	}
+	return card
+}
+
+// The live3* fixtures are the Claude Code 2.1.358 screens of a three-question
+// menu (Run3A, Run3B single-select; "TEST Long Tab" multi-select) as captured
+// from a real session, with the status bar and transcript lines removed.
+var live3InitialLines = []string{
+	"  Ask  Run3A   Run3B   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick a colour?",
+	"  ❯ 1. TEST red",
+	"       probe option",
+	"    2. TEST green",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3FirstTickedLines = []string{
+	"  Ask  Run3A ✔   Run3B   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick a size?",
+	"  ❯ 1. TEST small",
+	"       probe option",
+	"    2. TEST large",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3SecondTickedLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [ ] TEST cheese",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [ ] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live3ToggledLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [✔] TEST cheese",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [✔] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live3NextCursorLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"    1. [✔] TEST cheese",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [✔] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"  ❯    Next",
+	"",
+	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+}
+
+var live3ReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST green",
+	"  Run3B:          TEST large",
+	"  TEST Long Tab:  TEST cheese, TEST olives",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3HalfReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST green",
+	"  Run3B:          TEST small",
+	"  TEST Long Tab:  TEST cheese, TEST olives",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3UnknownRowReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST green",
+	"  Run3B:          TEST large",
+	"  Run3X:          TEST red",
+	"  TEST Long Tab:  TEST cheese, TEST olives",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3OptionRowReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST green",
+	"  Run3B:          TEST large",
+	"  TEST Long Tab:  TEST cheese, TEST olives",
+	"",
+	"  ❯ 1. TEST red",
+	"    2. Submit answers",
+	"    3. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3BackTabLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [✔] TEST cheese",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [✔] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+// socketLive3Item builds the answered three-question live-shape card.
+func socketLive3Item() Item {
+	card := Item{
+		ItemID:          "item-1",
+		ProducerID:      "sid-1",
+		ProvenanceClass: HookProvenanceClass,
+		LivenessRef:     LivenessRef("session:sid-1"),
+		Payload: Payload(
+			"TEST run 3 — pick a colour?\nTEST run 3 — pick a size?\nTEST run 3 — pick toppings?",
+		),
+		AnswerMechanism: MessageAnswerMechanism,
+		AskTool:         AskUserQuestionTool,
+		Questions: Questions{
+			{
+				Tab:     "Run3A",
+				Payload: "TEST run 3 — pick a colour?",
+				Options: AnswerOptions{{Label: "TEST red"}, {Label: "TEST green"}},
+			},
+			{
+				Tab:     "Run3B",
+				Payload: "TEST run 3 — pick a size?",
+				Options: AnswerOptions{{Label: "TEST small"}, {Label: "TEST large"}},
+			},
+			{
+				Tab:         "TEST Long Tab",
+				Payload:     "TEST run 3 — pick toppings?",
+				Options:     AnswerOptions{{Label: "TEST cheese"}, {Label: "TEST ham"}, {Label: "TEST olives"}},
+				Cardinality: MultipleAnswerCardinality,
+			},
+		},
+	}
+	card.Answers = Answers{
+		{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST green"}},
+		{Question: "Run3B", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST large"}},
+		{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese", "TEST olives"}}},
 	}
 	return card
 }
@@ -1088,5 +1277,179 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		)
 		Expect(verdict).To(Equal(DeliveryOK), reason)
 		Expect(sent).To(Equal([]string{"2", "2", "3"}))
+	})
+
+	It("delivers the live 2.1.358 three-question menu with a multi-select tab", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{
+			ParseMenuScreen(live3InitialLines),
+			ParseMenuScreen(live3FirstTickedLines),
+			ParseMenuScreen(live3SecondTickedLines),
+			ParseMenuScreen(live3ToggledLines),
+			ParseMenuScreen(live3ReviewLines),
+			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"2", "2", "1", "3", "\t", "1"}))
+	})
+
+	It("continues from the next tab when a retry starts after an earlier tab was answered", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{
+			ParseMenuScreen(live3InitialLines),
+			ParseMenuScreen(live3FirstTickedLines), // unused: call 2 errors
+			ParseMenuScreen(live3FirstTickedLines),
+			ParseMenuScreen(live3SecondTickedLines),
+			ParseMenuScreen(live3ToggledLines),
+			ParseMenuScreen(live3ReviewLines),
+			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := capturerOf(deliverer)
+		capturer.errOnCall = 2
+		capturer.err = errors.New("capture after first tab failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(Equal([]string{"2"}))
+
+		sent = sent[:0]
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(second).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"2", "1", "3", "\t", "1"}))
+	})
+
+	It("refuses a review screen whose answer row does not match the card as half answered", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{ParseMenuScreen(live3HalfReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a review screen carrying an answer row for a tab that is not the card's", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{ParseMenuScreen(live3UnknownRowReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("unexpected content"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a review screen carrying a question option row", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{ParseMenuScreen(live3OptionRowReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("question option row"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a half-answered question tab this attempt did not answer", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{ParseMenuScreen(live3ToggledLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("scrolls the captured terminal on a line feed at its bottom row", func() {
+		raw := "\x1b[H\x1b[J"
+		for i := 0; i < 42; i++ {
+			if i > 0 {
+				raw += "\r\r\n"
+			}
+			raw += fmt.Sprintf("L%02d", i)
+		}
+		lines := VTLines([]byte(raw), 10, 40)
+		Expect(strings.TrimSpace(lines[0])).To(Equal("L32"))
+		Expect(strings.TrimSpace(lines[9])).To(Equal("L41"))
+	})
+
+	It("re-attaches when a capture repaint carries no visible text", func() {
+		raw := "\x1b[H\x1b[J" + strings.Join(live3InitialLines, "\r\r\n")
+		calls := 0
+		capturer := &winchCapturer{
+			stateDir: GinkgoT().TempDir(),
+			sizeFn: func(context.Context, string) (int, int) {
+				return 40, 100
+			},
+			attachFn: func(
+				_ context.Context,
+				_ string,
+				_, _, _ int,
+				_ time.Duration,
+			) ([]byte, error) {
+				calls++
+				if calls == 1 {
+					return []byte("\x1b[H\x1b[J"), nil
+				}
+				return []byte(raw), nil
+			},
+		}
+
+		screen, err := capturer.Capture(
+			context.Background(), "sid-1", "/tmp/cc-test.sock", "",
+		)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(calls).To(Equal(2))
+		Expect(screen.Open).To(BeTrue())
+		Expect(screen.TabStrip).To(Equal("Ask  Run3A   Run3B   TEST Long Tab   Submit"))
+	})
+
+	It("parses the live Next-cursor screen with its enter-to-confirm footer", func() {
+		screen := ParseMenuScreen(live3NextCursorLines)
+		Expect(screen.Open).To(BeTrue())
+		Expect(screen.Footer).To(ContainSubstring("enter to confirm"))
+		Expect(screen.Options).To(HaveLen(4))
+		Expect(screen.TabStrip).To(Equal("Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit"))
+	})
+
+	It("refuses a revisited multi-select tab whose ticks this attempt did not give", func() {
+		card := socketLive3Item()
+		screens := []MenuScreen{ParseMenuScreen(live3BackTabLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
 	})
 })

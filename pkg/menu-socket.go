@@ -495,9 +495,34 @@ type menuInFlight struct {
 	// multiQuestion is the multi-question tab index whose toggles were sent, so
 	// only that tab accepts ticks from an earlier attempt.
 	multiQuestion int
+	// answeredTabs lists the question tabs this route already answered (a
+	// single-select digit or a multi-select Tab was sent), so a retry can
+	// recognise its own answers and continue from the next tab.
+	answeredTabs []int
 	// sentText is the printable text the attempts sent for this card (digits
 	// only), used to recognise and clean a stray left in the composer.
 	sentText string
+}
+
+// tabAnswered reports whether this route already answered tab idx.
+func tabAnswered(st menuInFlight, idx int) bool {
+	for _, seen := range st.answeredTabs {
+		if seen == idx {
+			return true
+		}
+	}
+	return false
+}
+
+// recordAnsweredTab remembers that this route answered tab idx, so a retry
+// recognises the tab's tick as its own answer.
+func (d *menuSocketDeliverer) recordAnsweredTab(sessionID, itemID string, idx int) {
+	d.updateInFlight(sessionID, itemID, false, func(s *menuInFlight) {
+		if tabAnswered(*s, idx) {
+			return
+		}
+		s.answeredTabs = append(s.answeredTabs, idx)
+	})
 }
 
 // inFlightState returns the recorded in-flight state for a card, when one

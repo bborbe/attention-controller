@@ -148,6 +148,10 @@ func (m *questionScreenMatcher) VerifyQuestionScreen(
 		return reason
 	}
 	if reason := verifyMenuUntouched(screen, question, wanted, allowProgress); reason != "" {
+		if strings.Contains(reason, "ticked option") {
+			return "menu is half answered: tab " + strconv.Quote(question.Tab) +
+				" already shows an answer this attempt did not give — answer it in the pane"
+		}
 		return reason
 	}
 	return verifyMenuFooter(screen, question)
@@ -188,10 +192,12 @@ func (m *questionScreenMatcher) ReviewSubmitKey(screen MenuScreen) (string, bool
 }
 
 // VerifyReviewScreen checks the review screen is the card's own: the review
-// title, the review footer ("enter to confirm", never a question's footer),
-// every answered question's chosen labels on that question's own numbered
+// footer, every answered question's chosen labels on that question's own
 // review row (a word in the title, the footer or another question's row does
 // not count), and no answer on a skipped or unanswered question's own row.
+// The live 2.1.358 layout is checked strictly: numbered "Submit answers" /
+// "Cancel" options only, one "<Tab>: <answer>" row per card tab and no other
+// content; a row that does not match the card refuses as half answered.
 func (m *questionScreenMatcher) VerifyReviewScreen(
 	screen MenuScreen,
 	questions []MenuQuestion,
@@ -208,9 +214,34 @@ func (m *questionScreenMatcher) VerifyReviewScreen(
 			!strings.Contains(footer, "enter to select")) {
 		return "menu footer " + strconv.Quote(screen.Footer) + " is not the review screen's"
 	}
+	if m.isLegacyReviewScreen(screen) {
+		return m.verifyReviewRows(screen.Lines, questions, units)
+	}
+	return m.verifyLiveReviewScreen(screen, questions, units)
+}
+
+// isLegacyReviewScreen reports whether the screen carries the old layout's
+// "Review your answers" title.
+func (m *questionScreenMatcher) isLegacyReviewScreen(screen MenuScreen) bool {
+	for _, line := range screen.Lines {
+		trimmed := strings.ToLower(strings.TrimSpace(line))
+		if trimmed == "review your answers" ||
+			strings.HasPrefix(trimmed, "review your answers ") {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyReviewRows checks each card question's review row against its answer.
+func (m *questionScreenMatcher) verifyReviewRows(
+	lines []string,
+	questions []MenuQuestion,
+	units []*Answer,
+) string {
 	for i, question := range questions {
 		unit := units[i]
-		row, ok := m.questionReviewRow(screen.Lines, question)
+		row, ok := m.questionReviewRow(lines, question)
 		if unit == nil || unit.Kind != OptionAnswerKind {
 			if reason := m.verifySkippedReviewRow(question, row, ok); reason != "" {
 				return reason
@@ -226,6 +257,215 @@ func (m *questionScreenMatcher) VerifyReviewScreen(
 		}
 	}
 	return ""
+}
+
+// verifyLiveReviewScreen checks the live 2.1.358 review screen: the options
+// are only the review's action rows (Submit answers, Cancel), the lines
+// between the tab strip and the Submit answers row are exactly one
+// "<Tab>: <answer>" row per card tab, and each answered row matches the card's
+// answer exactly. Anything else is a half-answered menu and is refused.
+func (m *questionScreenMatcher) verifyLiveReviewScreen(
+	screen MenuScreen,
+	questions []MenuQuestion,
+	units []*Answer,
+) string {
+	if reason := m.verifyReviewActionRows(screen); reason != "" {
+		return reason
+	}
+	stripLine, submitLine, reason := reviewBlockBounds(screen.Lines)
+	if reason != "" {
+		return reason
+	}
+	if reason := m.verifyReviewAnswerBlock(
+		screen.Lines, stripLine, submitLine, questions,
+	); reason != "" {
+		return reason
+	}
+	return m.verifyReviewAnswerRows(screen.Lines, questions, units)
+}
+
+// verifyReviewActionRows refuses a review screen that carries a question
+// option row: the live review screen draws only Submit answers and Cancel.
+func (m *questionScreenMatcher) verifyReviewActionRows(screen MenuScreen) string {
+	for _, option := range screen.Options {
+		label := strings.TrimSpace(option.Label)
+		if !strings.EqualFold(label, "Submit answers") &&
+			!strings.EqualFold(label, "Cancel") {
+			return "review screen carries a question option row " + strconv.Quote(label) +
+				"; nothing submitted"
+		}
+	}
+	return ""
+}
+
+// reviewBlockBounds returns the tab strip line and the Submit answers line
+// that bound the live review screen's answer rows.
+func reviewBlockBounds(lines []string) (stripLine, submitLine int, reason string) {
+	submitLine = -1
+	for i, line := range lines {
+		if isReviewSubmitOptionLine(line) {
+			submitLine = i
+			break
+		}
+	}
+	if submitLine < 0 {
+		return -1, -1, "review screen shows no Submit answers row; nothing submitted"
+	}
+	stripLine = -1
+	for i := 0; i < submitLine; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "Ask") && hasSubmitTab(trimmed) {
+			stripLine = i
+		}
+	}
+	if stripLine < 0 {
+		return -1, -1, "review screen shows no tab strip; nothing submitted"
+	}
+	return stripLine, submitLine, ""
+}
+
+// verifyReviewAnswerBlock checks the lines between the strip and the Submit
+// answers row are exactly one "<Tab>: <answer>" row per card tab and nothing
+// else.
+func (m *questionScreenMatcher) verifyReviewAnswerBlock(
+	lines []string,
+	stripLine, submitLine int,
+	questions []MenuQuestion,
+) string {
+	known := map[string]bool{}
+	for _, question := range questions {
+		if tab := strings.ToLower(normalizeMenuLabel(question.Tab)); tab != "" {
+			known[tab] = true
+		}
+	}
+	seen := map[string]int{}
+	for i := stripLine + 1; i < submitLine; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		tab, value, ok := reviewTabRowSplit(trimmed)
+		if !ok || !known[tab] {
+			return "review screen shows unexpected content " + strconv.Quote(trimmed) +
+				"; nothing submitted"
+		}
+		if seen[tab] > 0 {
+			return "review screen shows more than one row for " + strconv.Quote(tab) +
+				"; nothing submitted"
+		}
+		seen[tab]++
+		if value == "" {
+			return "review screen shows an empty answer for " + strconv.Quote(tab) +
+				"; nothing submitted"
+		}
+	}
+	return ""
+}
+
+// verifyReviewAnswerRows checks each answered question's review row against
+// the card's answer; a row that shows something else is half answered.
+func (m *questionScreenMatcher) verifyReviewAnswerRows(
+	lines []string,
+	questions []MenuQuestion,
+	units []*Answer,
+) string {
+	for i, question := range questions {
+		unit := units[i]
+		row, ok := m.questionReviewRow(lines, question)
+		if unit == nil || unit.Kind != OptionAnswerKind {
+			if reason := m.verifySkippedReviewRow(question, row, ok); reason != "" {
+				return reason
+			}
+			continue
+		}
+		if !ok {
+			return "review screen shows no row for " + questionName(question.Tab) +
+				"; nothing submitted"
+		}
+		if !m.reviewRowMatches(unit, row) {
+			return "menu is half answered: review screen shows " +
+				questionName(question.Tab) + " = " + strconv.Quote(row.text) +
+				" but the card answers " + strconv.Quote(answerLabelText(unit)) +
+				"; nothing submitted"
+		}
+	}
+	return ""
+}
+
+// isReviewSubmitOptionLine reports whether a line is the numbered
+// "N. Submit answers" option row.
+func isReviewSubmitOptionLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	trimmed = strings.TrimPrefix(trimmed, "❯")
+	trimmed = strings.TrimSpace(trimmed)
+	rest := trimmed
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	rest = strings.TrimSpace(rest[i:])
+	if !strings.HasPrefix(rest, ".") {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(rest, ".")), "Submit answers")
+}
+
+// reviewTabRowSplit splits a "<Tab>: <answer>" line into its tab (normalized,
+// lower) and answer text.
+func reviewTabRowSplit(line string) (tab, value string, ok bool) {
+	idx := strings.Index(line, ":")
+	if idx <= 0 {
+		return "", "", false
+	}
+	tab = strings.ToLower(normalizeMenuLabel(line[:idx]))
+	if tab == "" {
+		return "", "", false
+	}
+	return tab, strings.TrimSpace(line[idx+1:]), true
+}
+
+// reviewRowMatches reports whether the review row shows exactly the answer's
+// labels (comma-separated on the live layout), in any order.
+func (m *questionScreenMatcher) reviewRowMatches(unit *Answer, row reviewAnswerRow) bool {
+	labels := unit.Values
+	if len(labels) == 0 {
+		labels = []string{unit.Value}
+	}
+	got := strings.Split(row.text, ",")
+	if len(got) != len(labels) {
+		return false
+	}
+	remaining := make([]string, 0, len(labels))
+	for _, label := range labels {
+		remaining = append(remaining, strings.ToLower(normalizeMenuLabel(label)))
+	}
+	for _, part := range got {
+		norm := strings.ToLower(normalizeMenuLabel(strings.TrimSpace(part)))
+		found := false
+		for i, want := range remaining {
+			if want == norm {
+				remaining = append(remaining[:i], remaining[i+1:]...)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return len(remaining) == 0
+}
+
+// answerLabelText renders an answer's labels for a refusal reason.
+func answerLabelText(unit *Answer) string {
+	labels := unit.Values
+	if len(labels) == 0 {
+		labels = []string{unit.Value}
+	}
+	return strings.Join(labels, ", ")
 }
 
 // TabNames renders the card's tab labels for a delivery reason.
