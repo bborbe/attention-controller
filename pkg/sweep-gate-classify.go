@@ -45,6 +45,11 @@ type sweepGateSnapshotTask struct {
 	// Deferred is sweepGateIsDeferred(now, defer_date) at the tick's instant. A
 	// row crossing from deferred to due is the `defer due` actionable transition.
 	Deferred bool `json:"deferred"`
+	// ProgressChangedAt is when the task's log file was last observed to change
+	// (RFC3339). It is carried across ticks so the idle-stuck rule can measure
+	// the log file's age instead of the page's. Empty for a task with no log
+	// file — the page's own change instant is the signal there.
+	ProgressChangedAt string `json:"progress_changed_at,omitempty"`
 }
 
 // sweepGateSnapshot is the per-tick record the next tick diffs against.
@@ -165,8 +170,8 @@ func sweepGateIsDeferred(now time.Time, raw string) bool {
 }
 
 var (
-	sweepGateDeferDateRe = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})`)
-	sweepGateDeferDayRe  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[T ]00:00(?::00(?:\.0+)?)?Z)?$`)
+	sweepGateDeferDateRe       = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})`)
+	sweepGateDeferDayRe        = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[T ]00:00(?::00(?:\.0+)?)?Z)?$`)
 	sweepGateDeferLocalLayouts = []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"}
 )
 
@@ -384,7 +389,7 @@ func (c *SweepGateGoClassifier) classify(
 		return c.recordFailOpen(ctx, path, stateDir, prev, reason, libtime.DateTime(now))
 	}
 
-	current, err := c.currentState(ctx, subject, vault, stateDir, libtime.DateTime(now))
+	current, err := c.currentState(ctx, subject, vault, stateDir, libtime.DateTime(now), prev)
 	if err != nil {
 		return SweepGateClassifyResult{}, err
 	}
@@ -446,6 +451,7 @@ func (c *SweepGateGoClassifier) currentState(
 	vault string,
 	stateDir string,
 	now libtime.DateTime,
+	prev *sweepGateSnapshot,
 ) (map[string]sweepGateSnapshotTask, error) {
 	_, members, err := SweepGateResolveSubject(ctx, c.client, vault, subject)
 	if err != nil {
@@ -466,6 +472,8 @@ func (c *SweepGateGoClassifier) currentState(
 	instant := now.Time()
 	SweepGateEnrichLiveness(tracked, registry, feed, c.heartbeatDir, instant)
 
+	sweepGateApplyLogChangeClock(tracked, prev, instant)
+
 	busy := SweepGateReadBusySince(ctx, stateDir, subject)
 	SweepGateApplyStuck(tracked, registry, busy, instant)
 
@@ -475,17 +483,58 @@ func (c *SweepGateGoClassifier) currentState(
 			continue
 		}
 		out[task.Name] = sweepGateSnapshotTask{
-			Status:       task.Status,
-			Phase:        task.Phase,
-			Session:      task.Session,
-			Liveness:     string(task.Liveness),
-			Stuck:        task.Stuck,
-			ProgressHash: task.ProgressHash,
-			Met:          task.Met,
-			Deferred:     sweepGateIsDeferred(instant, task.DeferDate),
+			Status:            task.Status,
+			Phase:             task.Phase,
+			Session:           task.Session,
+			Liveness:          string(task.Liveness),
+			Stuck:             task.Stuck,
+			ProgressHash:      task.ProgressHash,
+			Met:               task.Met,
+			Deferred:          sweepGateIsDeferred(instant, task.DeferDate),
+			ProgressChangedAt: sweepGateProgressChangedAt(task),
 		}
 	}
 	return out, nil
+}
+
+// sweepGateApplyLogChangeClock sets each log-file task's change instant: the
+// previous snapshot's value while the log's progress hash is unchanged, and
+// now when it moved (or on first sight).
+//
+// ⚠️ The log file's change time is observed across ticks because vault-api
+// serves a page's content, not its mtime. A bulk move that leaves the hash
+// unchanged (the entries move to the log verbatim) therefore leaves the clock
+// where it was — the move counts as neither progress nor stuck.
+func sweepGateApplyLogChangeClock(
+	tracked []*SweepGateTask,
+	prev *sweepGateSnapshot,
+	now time.Time,
+) {
+	for _, task := range tracked {
+		if task == nil || !task.HasLog {
+			continue
+		}
+		if prev != nil {
+			if previous, ok := prev.Tasks[task.Name]; ok &&
+				previous.ProgressHash == task.ProgressHash &&
+				previous.ProgressChangedAt != "" {
+				if instant, err := time.Parse(time.RFC3339Nano, previous.ProgressChangedAt); err == nil {
+					task.LogChangedAt = instant
+					continue
+				}
+			}
+		}
+		task.LogChangedAt = now
+	}
+}
+
+// sweepGateProgressChangedAt renders the task's log change clock for the
+// snapshot, or the empty string for a task with no log file.
+func sweepGateProgressChangedAt(task *SweepGateTask) string {
+	if task == nil || !task.HasLog || task.LogChangedAt.IsZero() {
+		return ""
+	}
+	return libtime.DateTime(task.LogChangedAt).String()
 }
 
 // SweepGateReadBusySince reads the gate's cross-tick busy map for one subject.
