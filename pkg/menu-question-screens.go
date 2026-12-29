@@ -227,24 +227,73 @@ func (m *questionScreenMatcher) TabNames(questions []MenuQuestion) string {
 }
 
 // tabStripTabs returns the tab labels the strip draws: the segments between
-// its box and arrow glyphs, with the review screen's Submit tab dropped.
+// its box and arrow glyphs, or the wide-gap fields of the live 2.1.358 strip
+// ("Ask  Run2A   Run2B   Submit"), with the leading "Ask" label and the
+// review screen's Submit tab dropped. A strip that cannot be split with
+// certainty yields a single label that matches no card tab, so the screen is
+// refused rather than guessed at.
 func (m *questionScreenMatcher) tabStripTabs(strip string) []string {
-	fields := strings.FieldsFunc(strip, func(r rune) bool {
-		switch r {
-		case '←', '→', '☐', '✔', '✓', '☑':
-			return true
-		}
-		return false
-	})
+	fields := m.tabStripFields(strip)
 	tabs := make([]string, 0, len(fields))
-	for _, field := range fields {
+	for i, field := range fields {
 		label := normalizeMenuLabel(field)
-		if label == "" || strings.EqualFold(label, "Submit") {
+		if label == "" {
+			continue
+		}
+		if i == 0 && strings.EqualFold(label, "Ask") {
+			continue
+		}
+		if strings.EqualFold(label, "Submit") {
 			continue
 		}
 		tabs = append(tabs, label)
 	}
 	return tabs
+}
+
+// tabStripFields splits the strip into its drawn fields: on the box and arrow
+// glyphs when the strip carries them, else on runs of two or more spaces.
+func (m *questionScreenMatcher) tabStripFields(strip string) []string {
+	if strings.ContainsAny(strip, "←→☐✔✓☑") {
+		return strings.FieldsFunc(strip, func(r rune) bool {
+			switch r {
+			case '←', '→', '☐', '✔', '✓', '☑':
+				return true
+			}
+			return false
+		})
+	}
+	return splitTabStripGaps(strip)
+}
+
+// splitTabStripGaps splits a glyph-less strip on runs of two or more spaces:
+// the live strip draws its tabs with wide gaps while a label's own words are
+// single-spaced.
+func splitTabStripGaps(strip string) []string {
+	fields := make([]string, 0, 4)
+	trimmed := strings.TrimSpace(strip)
+	start := 0
+	for i := 0; i < len(trimmed); {
+		if trimmed[i] != ' ' && trimmed[i] != '\t' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(trimmed) && (trimmed[j] == ' ' || trimmed[j] == '\t') {
+			j++
+		}
+		if j-i >= 2 {
+			if field := strings.TrimSpace(trimmed[start:i]); field != "" {
+				fields = append(fields, field)
+			}
+			start = j
+		}
+		i = j
+	}
+	if field := strings.TrimSpace(trimmed[start:]); field != "" {
+		fields = append(fields, field)
+	}
+	return fields
 }
 
 // tabStripMatches reports whether the strip draws exactly the card's tabs: the
