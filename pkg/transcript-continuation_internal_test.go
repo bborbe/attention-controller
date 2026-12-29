@@ -224,6 +224,42 @@ var _ = Describe("transcript continuation proof", func() {
 				asker, line, &oldMark, asker, answerAt,
 			)).To(BeTrue())
 		})
+
+		It("ignores a mark from the continued file when reading the asker's own transcript", func() {
+			// The line sits in the asker's own transcript; the mark is a positive
+			// offset past it, read from the continued file. The mark belongs to
+			// that file only, so the asker's transcript is read from its tail and
+			// the line is found.
+			askerContent := continuationLine(t0, asker, cont) +
+				timedUserLine(answerAt.Add(44*time.Second), line) +
+				strings.Repeat(timedUserLine(answerAt.Add(45*time.Second), "later output"), 200)
+			writeTranscript(root, asker, askerContent)
+			writeTranscript(root, cont, timedUserLine(t0.Add(time.Minute), "output"))
+
+			markAfter := int64(len(askerContent))
+			Expect(reader.HoldsLineAcrossContinuation(
+				asker, line, &markAfter, cont, answerAt,
+			)).To(BeTrue())
+		})
+
+		It("applies a legacy mark with an empty session id to the asker's own file", func() {
+			askerContent := continuationLine(t0, asker, cont) +
+				timedUserLine(answerAt.Add(44*time.Second), line) +
+				strings.Repeat(timedUserLine(answerAt.Add(45*time.Second), "later output"), 200)
+			writeTranscript(root, asker, askerContent)
+			writeTranscript(root, cont, timedUserLine(t0.Add(time.Minute), "output"))
+
+			// An empty session id means the asker's own file: a mark before the
+			// line finds it, a mark after it does not.
+			before := int64(len(continuationLine(t0, asker, cont)))
+			Expect(reader.HoldsLineAcrossContinuation(
+				asker, line, &before, "", answerAt,
+			)).To(BeTrue())
+			after := int64(len(askerContent))
+			Expect(reader.HoldsLineAcrossContinuation(
+				asker, line, &after, "", answerAt,
+			)).To(BeFalse())
+		})
 	})
 
 	Describe("PollAnsweredAcrossContinuation", func() {

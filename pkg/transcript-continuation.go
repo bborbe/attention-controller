@@ -327,6 +327,12 @@ func (r *transcriptReader) holdsLineInSegment(
 		// timestamp floor. A mid-turn delivery can be recorded in a record with
 		// no timestamp at all (api-request-blob), and a floor would reject it —
 		// hiding a delivery that already landed and re-typing it.
+		// ⚠️ A POSITIVE mark that belongs to ANOTHER session's file (the guard
+		// above did not take it) must not be applied to this file: the asker's
+		// transcript is read from its tail instead.
+		if since != nil && *since > 0 {
+			return r.holdsLineAt(seg.Path, line, nil)
+		}
 		return r.holdsLineAt(seg.Path, line, since)
 	}
 	floor := notBefore

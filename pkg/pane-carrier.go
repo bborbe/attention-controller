@@ -1564,18 +1564,7 @@ func (c *paneCarrier) holdsLine(delivery *PaneDelivery, line string, since *int6
 // transcriptMark returns the transcript byte mark taken before typing, with the
 // session id whose file it was read from (the newest session in the chain).
 func (c *paneCarrier) transcriptMark(sessionID string) transcriptProofMark {
-	if reader, ok := c.transcripts.(continuationProofReader); ok {
-		mark, ok := reader.OffsetAcrossContinuation(sessionID)
-		if !ok {
-			return transcriptProofMark{}
-		}
-		return mark
-	}
-	offset, ok := c.transcripts.Offset(sessionID)
-	if !ok {
-		return transcriptProofMark{}
-	}
-	return transcriptProofMark{SessionID: sessionID, Offset: offset, HasOffset: true}
+	return transcriptMarkFor(c.transcripts, sessionID)
 }
 
 // transcriptBehind reports whether the transcript is still within the lag
