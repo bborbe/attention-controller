@@ -31,9 +31,11 @@ const sweepGateClassifierErrorMarker = "classifier-error.txt"
 
 // sweepGateSnapshotTask is one row as the snapshot records it.
 //
-// ⚠️ These are the seven fields the diff reads, and only those. The snapshot is
-// compared across ticks, so adding a field here changes what a later tick can
-// detect — a field the script did not record cannot start producing events.
+// ⚠️ The diff reads only the fields sweepGateRowEvents compares (status, phase,
+// liveness, stuck, deferred); the rest are carried across ticks for other
+// readers. The snapshot is compared across ticks, so adding a field the diff
+// reads changes what a later tick can detect — a field the script did not
+// record cannot start producing events.
 type sweepGateSnapshotTask struct {
 	Status       string `json:"status"`
 	Phase        string `json:"phase"`
@@ -50,6 +52,17 @@ type sweepGateSnapshotTask struct {
 	// the log file's age instead of the page's. Empty for a task with no log
 	// file — the page's own change instant is the signal there.
 	ProgressChangedAt string `json:"progress_changed_at,omitempty"`
+	// Bucket is the sweep reader's per-task bucket KEY (`progressing`,
+	// `orphaned`, `waiting`, …), copied verbatim from the prior snapshot so a
+	// gate rewrite does not erase the manager's last recorded bucket.
+	//
+	// ⚠️ Never recomputed here: the manager's `--save` is what advances the
+	// baseline, and a gate tick that recomputed the bucket would swallow a
+	// bucket move before the next `--bucket-delta` could report it. Empty when
+	// the prior snapshot carried none (first run, or a snapshot written before
+	// this field existed) — the delta then reads uncomputable, never a false
+	// `no change`.
+	Bucket string `json:"bucket,omitempty"`
 }
 
 // sweepGateSnapshot is the per-tick record the next tick diffs against.
@@ -492,9 +505,27 @@ func (c *SweepGateGoClassifier) currentState(
 			Met:               task.Met,
 			Deferred:          sweepGateIsDeferred(instant, task.DeferDate),
 			ProgressChangedAt: sweepGateProgressChangedAt(task),
+			Bucket:            sweepGatePriorBucket(prev, task.Name),
 		}
 	}
 	return out, nil
+}
+
+// sweepGatePriorBucket returns the prior snapshot's bucket key for one row, or
+// the empty string when there is no prior snapshot or the row carried none.
+//
+// ⚠️ The gate copies this value; it never recomputes it. The manager's `--save`
+// advances the bucket baseline, and a gate tick that recomputed the bucket
+// would swallow a bucket move before the next `--bucket-delta` could report it.
+func sweepGatePriorBucket(prev *sweepGateSnapshot, name string) string {
+	if prev == nil {
+		return ""
+	}
+	previous, ok := prev.Tasks[name]
+	if !ok {
+		return ""
+	}
+	return previous.Bucket
 }
 
 // sweepGateApplyLogChangeClock sets each log-file task's change instant: the
