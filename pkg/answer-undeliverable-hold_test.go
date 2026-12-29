@@ -138,20 +138,27 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 	})
 
 	It("records no attempt while another delivery types into the session", func() {
-		answerReview()
+		answered := answerReview()
 		carrier.verdict = pkg.DeliveryBusy
 		carrier.reason = "another delivery is typing into session 5537e816 — no keystroke sent"
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-		after, err := store.Get(ctx, item.ItemID)
+		held, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
-		Expect(after.State).To(Equal(pkg.OpenState))
-		Expect(after.AnsweredAt).NotTo(BeNil())
+		Expect(held.State).To(Equal(pkg.OpenState))
+		Expect(held.AnsweredAt).NotTo(BeNil())
 		report, err := store.Delivery(ctx, item.ItemID)
 		Expect(err).To(BeNil())
-		if report != nil {
-			Expect(report.Status).To(Equal(pkg.NeverAttemptedStatus))
-		}
+		Expect(report).To(Or(BeNil(), HaveField("Status", pkg.NeverAttemptedStatus)))
+
+		clock.SetNow(libtime.DateTime(
+			answered.AnsweredAt.Time().Add(pkg.AttentionDeliveryRetryBackoff + time.Second),
+		))
+		carrier.verdict = pkg.DeliveryOK
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(pkg.AnsweredState))
 	})
 
 	It("delivers once the composer clears, and only then reads answered (SC2 Waited)", func() {
@@ -176,50 +183,47 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
 	})
 
-	It(
-		"keeps the active answer past the bound for a busy composer, then delivers once it clears",
-		func() {
-			answered := answerReview()
-			Expect(job.DeliverOnce(ctx)).To(Succeed())
+	It("keeps the active answer past the bound for a busy composer, then delivers once it clears", func() {
+		answered := answerReview()
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-			clock.SetNow(libtime.DateTime(
-				answered.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
-			))
-			Expect(job.DeliverOnce(ctx)).To(Succeed())
+		clock.SetNow(libtime.DateTime(
+			answered.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
+		))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-			held, err := store.Get(ctx, item.ItemID)
-			Expect(err).To(BeNil())
-			Expect(held.State).To(Equal(pkg.OpenState), "stays open and answerable")
-			Expect(held.AnsweredAt).NotTo(BeNil(), "the answer is still active past the bound")
-			Expect(held.Answer).NotTo(BeNil(), "the answer itself is kept, not only FailedAnswer")
-			Expect(held.Answer.Value).To(Equal("review"))
-			Expect(held.FailedAnswer).To(BeNil(), "a recoverable blocker does not return the card")
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(held.State).To(Equal(pkg.OpenState), "stays open and answerable")
+		Expect(held.AnsweredAt).NotTo(BeNil(), "the answer is still active past the bound")
+		Expect(held.Answer).NotTo(BeNil(), "the answer itself is kept, not only FailedAnswer")
+		Expect(held.Answer.Value).To(Equal("review"))
+		Expect(held.FailedAnswer).To(BeNil(), "a recoverable blocker does not return the card")
 
-			report, err := store.Delivery(ctx, item.ItemID)
-			Expect(err).To(BeNil())
-			Expect(report).NotTo(BeNil())
-			Expect(report.Reason).To(ContainSubstring("composer holds text"),
-				"the blocker's reason is recorded")
-			Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0),
-				"attention_lost_answers_total must not count a retrying answer")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report).NotTo(BeNil())
+		Expect(report.Reason).To(ContainSubstring("composer holds text"),
+			"the blocker's reason is recorded")
+		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0),
+			"attention_lost_answers_total must not count a retrying answer")
 
-			// The composer clears: the next delivery attempt carries the same active
-			// answer and settles the card.
-			clock.SetNow(libtime.DateTime(
-				clock.Now().Time().Add(pkg.AttentionDeliveryRetryBackoff + time.Second),
-			))
-			carrier.verdict = pkg.DeliveryOK
-			carrier.reason = "typed into pane 5 and submitted (Enter attempt 1)"
-			Expect(job.DeliverOnce(ctx)).To(Succeed())
+		// The composer clears: the next delivery attempt carries the same active
+		// answer and settles the card.
+		clock.SetNow(libtime.DateTime(
+			clock.Now().Time().Add(pkg.AttentionDeliveryRetryBackoff + time.Second),
+		))
+		carrier.verdict = pkg.DeliveryOK
+		carrier.reason = "typed into pane 5 and submitted (Enter attempt 1)"
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-			settled, err := store.Get(ctx, item.ItemID)
-			Expect(err).To(BeNil())
-			Expect(settled.State).To(Equal(pkg.AnsweredState),
-				"a confirmed delivery is what settles the card")
-			Expect(settled.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
-			Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
-		},
-	)
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(pkg.AnsweredState),
+			"a confirmed delivery is what settles the card")
+		Expect(settled.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
+		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
+	})
 })
 
 // SC5: a session that is temporarily unreachable — detached dtach, exited, or
