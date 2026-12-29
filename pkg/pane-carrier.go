@@ -843,6 +843,7 @@ func (c *paneCarrier) send(
 	}
 	c.rememberTyped(ctx, pane, typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
 	})
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
@@ -860,7 +861,11 @@ func (c *paneCarrier) send(
 			describeComposer(c.writer.ObserveComposer(ctx, pane)) +
 			") — submit not sent, delivery uncertain"
 	}
-	return c.submit(ctx, delivery, pane, line, bare)
+	verdict, why := c.submit(ctx, delivery, pane, line, bare)
+	if verdict != DeliveryOK {
+		c.rememberTypedEnter(ctx, pane, line, delivery)
+	}
+	return verdict, why
 }
 
 // restoreSubmitIntent loads the durable intent into the delivery when the
@@ -1030,6 +1035,13 @@ func (c *paneCarrier) submit(
 			c.forgetTyped(ctx, pane, line)
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
+		}
+		// ⚠️ The fixed Enter limit holds inside the loop too: a retry that may
+		// press up to submitAttempts Enters must not push the total past it.
+		if delivery.PendingEnterCount >= maxStrandedEnters {
+			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " holds this answer after " +
+				strconv.Itoa(delivery.PendingEnterCount) +
+				" Enters — waiting for the transcript"
 		}
 		// ⚠️ Re-read the card directly before the Enter: the Stop-hook pointer
 		// poll (or another arm) can take the answer between the start of the

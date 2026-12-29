@@ -14,14 +14,21 @@ import (
 // arm), withdrawn (the card is closed), or superseded (a newer answer
 // generation).
 //
+// ⚠️ A delivery that names no card is not an answer (a manager wake line, a gate
+// record line, a multi-item batch): there is no card to re-read, so it is
+// allowed — refusing it blocked every wake line once the guard was wired.
+//
 // ⚠️ Fail closed: a store read error or a missing card answers false, so the
 // carrier refuses the Enter and the next tick decides.
 func (j *attentionWatcherJob) DeliveryAnswerStillWaiting(
 	ctx context.Context,
 	delivery *PaneDelivery,
 ) bool {
-	if delivery == nil || delivery.StoreItemID == "" {
+	if delivery == nil {
 		return false
+	}
+	if delivery.StoreItemID == "" {
+		return true
 	}
 	item, err := j.store.Get(ctx, ItemID(delivery.StoreItemID))
 	if err != nil || item == nil {

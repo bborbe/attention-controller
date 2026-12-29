@@ -7,7 +7,9 @@ package pkg
 import (
 	"context"
 	"strconv"
+	"time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -27,6 +29,16 @@ type typedLine struct {
 	bare      bool
 	at        int64
 	hasAt     bool
+	// storeItemID and answerID name the card the line was typed for, so a
+	// stranded line is re-read against its OWN card before its Enter — an
+	// empty id means the line names no card (a wake line).
+	storeItemID string
+	answerID    AnswerID
+	// enterSent, enterCount and enterAt carry the Enter state of the recorded
+	// line, so the fixed Enter limit holds across retries of a stranded line.
+	enterSent  bool
+	enterCount int
+	enterAt    time.Time
 }
 
 // rememberTyped records the line about to be typed into the pane, and persists
@@ -47,13 +59,22 @@ func (c *paneCarrier) persistTyped(ctx context.Context, pane int, typed typedLin
 	if c.typedLines == nil {
 		return
 	}
-	err := c.typedLines.RecordTypedLine(ctx, pane, PaneTypedLine{
-		SessionID: typed.sessionID,
-		Line:      typed.line,
-		Bare:      typed.bare,
-		At:        typed.at,
-		HasAt:     typed.hasAt,
-	})
+	record := PaneTypedLine{
+		SessionID:   typed.sessionID,
+		Line:        typed.line,
+		Bare:        typed.bare,
+		At:          typed.at,
+		HasAt:       typed.hasAt,
+		StoreItemID: typed.storeItemID,
+		AnswerID:    typed.answerID,
+		EnterSent:   typed.enterSent,
+		EntersSent:  typed.enterCount,
+	}
+	if !typed.enterAt.IsZero() {
+		at := libtime.DateTime(typed.enterAt)
+		record.LastEnterAt = &at
+	}
+	err := c.typedLines.RecordTypedLine(ctx, pane, record)
 	if err != nil {
 		glog.V(2).Infof("carrier=record-typed pane=%d error=%v", pane, err)
 	}
@@ -74,6 +95,30 @@ func (c *paneCarrier) forgetTyped(ctx context.Context, pane int, line string) {
 	if err := c.typedLines.ClearTypedLine(ctx, pane); err != nil {
 		glog.V(2).Infof("carrier=clear-typed pane=%d error=%v", pane, err)
 	}
+}
+
+// rememberTypedEnter stores the Enter state of the recorded line on the per-pane
+// typed record, so the fixed Enter limit holds across retries of a stranded
+// line. It touches the record only when it still names this line.
+func (c *paneCarrier) rememberTypedEnter(
+	ctx context.Context,
+	pane int,
+	line string,
+	delivery *PaneDelivery,
+) {
+	c.typedMu.Lock()
+	typed, ok := c.typed[pane]
+	if ok && typed.line == line {
+		typed.enterSent = delivery.PendingEnterSent
+		typed.enterCount = delivery.PendingEnterCount
+		typed.enterAt = delivery.PendingEnterAt
+		c.typed[pane] = typed
+	}
+	c.typedMu.Unlock()
+	if !ok || typed.line != line {
+		return
+	}
+	c.persistTyped(ctx, pane, typed)
 }
 
 // ensureTypedRestored loads the durable per-pane records once, so a restart
@@ -107,13 +152,21 @@ func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
 		if _, exists := c.typed[pane]; exists {
 			continue
 		}
-		c.typed[pane] = typedLine{
-			sessionID: line.SessionID,
-			line:      line.Line,
-			bare:      line.Bare,
-			at:        line.At,
-			hasAt:     line.HasAt,
+		typed := typedLine{
+			sessionID:   line.SessionID,
+			line:        line.Line,
+			bare:        line.Bare,
+			at:          line.At,
+			hasAt:       line.HasAt,
+			storeItemID: line.StoreItemID,
+			answerID:    line.AnswerID,
+			enterSent:   line.EnterSent,
+			enterCount:  line.EntersSent,
 		}
+		if line.LastEnterAt != nil {
+			typed.enterAt = line.LastEnterAt.Time()
+		}
+		c.typed[pane] = typed
 	}
 }
 
@@ -170,11 +223,16 @@ func (c *paneCarrier) submitStranded(
 	obs ComposerObservation,
 ) (DeliveryVerdict, string) {
 	leftover := &PaneDelivery{
-		SessionID:    typed.sessionID,
-		Pane:         pane,
-		PendingLine:  typed.line,
-		PendingAt:    typed.at,
-		HasPendingAt: typed.hasAt,
+		SessionID:         typed.sessionID,
+		Pane:              pane,
+		StoreItemID:       typed.storeItemID,
+		AnswerID:          typed.answerID,
+		PendingLine:       typed.line,
+		PendingAt:         typed.at,
+		HasPendingAt:      typed.hasAt,
+		PendingEnterSent:  typed.enterSent,
+		PendingEnterCount: typed.enterCount,
+		PendingEnterAt:    typed.enterAt,
 	}
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {
@@ -188,5 +246,11 @@ func (c *paneCarrier) submitStranded(
 				" but the whole line never showed — submit not sent, delivery uncertain"
 		}
 	}
-	return c.submit(ctx, leftover, pane, typed.line, typed.bare)
+	verdict, why := c.submit(ctx, leftover, pane, typed.line, typed.bare)
+	// Keep the Enter count on the typed record so the fixed limit holds across
+	// retries of a stranded line. A delivered line was already forgotten.
+	if verdict != DeliveryOK {
+		c.rememberTypedEnter(ctx, pane, typed.line, leftover)
+	}
+	return verdict, why
 }

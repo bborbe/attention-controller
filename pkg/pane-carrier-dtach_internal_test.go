@@ -170,14 +170,22 @@ func dtachDialogScreen() string {
 // DeliveryAnswerStillWaiting answers.
 type fakeAnswerGuard struct {
 	waiting bool
-	calls   int
+	// allowWithoutCard mirrors the production guard: a delivery that names no
+	// card is not an answer and is allowed.
+	allowWithoutCard bool
+	calls            int
+	last             *PaneDelivery
 }
 
 func (f *fakeAnswerGuard) DeliveryAnswerStillWaiting(
 	_ context.Context,
-	_ *PaneDelivery,
+	d *PaneDelivery,
 ) bool {
 	f.calls++
+	f.last = d
+	if d == nil || d.StoreItemID == "" {
+		return f.allowWithoutCard
+	}
 	return f.waiting
 }
 
@@ -758,6 +766,116 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends[sendsAfterFirst+2].text).To(Equal("\r"))
 	})
 
+	// Reviewer blocking finding: the pre-Enter card re-read must not kill
+	// stranded-line recovery. The stranded line belongs to an earlier delivery's
+	// card; the guard reads that card's own item id, never an empty one.
+	It("submits a stranded answer line when its card still waits with the guard wired", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		swallow := true
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				if swallow {
+					return
+				}
+				if len(writer.screens) > 0 && strings.Contains(writer.screens[0], earlier) {
+					transcript.holds[sessionID] = true
+				}
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sendsAfterFirst := len(writer.sends)
+
+		swallow = false
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends[sendsAfterFirst].text).To(Equal("\r"),
+			"the stranded line is submitted first")
+	})
+
+	// Safety control: the stranded line's card no longer waits, so no Enter.
+	It("never presses Enter on a stranded answer line whose card no longer waits", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: false})
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sendsAfterFirst := len(writer.sends)
+
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(writer.sends).To(HaveLen(sendsAfterFirst), "no Enter for the stranded line")
+	})
+
+	// Reviewer blocking finding: the fixed limit of Enters is enforced inside
+	// dtachSubmit's attempt loop, not only before the call.
+	It("stops the Enter loop at the fixed limit of Enters inside one submit", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		carrier.submitAttempts = 3
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount = maxStrandedEnters - 1
+		delivery.PendingEnterAt = t0.Add(-time.Hour)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("waiting for the transcript"))
+		Expect(reason).To(ContainSubstring(strconv.Itoa(maxStrandedEnters) + " Enters"))
+		Expect(writer.sends).To(HaveLen(1), "only the last allowed Enter is sent")
+	})
+
+	// The Enter count of a stranded earlier line survives its retries, so the
+	// fixed limit holds across attempts too.
+	It("stops retrying a stranded earlier line after the fixed limit of Enters", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		carrier.submitAttempts = maxStrandedEnters
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sendsAfterFirst := len(writer.sends)
+		Expect(sendsAfterFirst).To(Equal(1+maxStrandedEnters),
+			"the typed line plus the limit of Enters")
+
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("waiting for the transcript"))
+		Expect(writer.sends).To(HaveLen(sendsAfterFirst), "no further Enter")
+	})
+
 	It("stops the Enter loop when the context is cancelled", func() {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
@@ -860,6 +978,8 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		transcript.atPrompt[sessionID] = true
 		transcript.holds[sessionID] = false // the transcript does not confirm yet
 		carrier.submitAttempts = 1
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
 		writer.screens = []string{dtachContinuationScreen(line)}
 		first, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(first).To(Equal(DeliveryRetry))

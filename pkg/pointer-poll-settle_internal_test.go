@@ -202,6 +202,12 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse())
 		})
 
+		It("is true when the delivery names no card", func() {
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, &PaneDelivery{
+				SessionID: pollSessionID,
+			})).To(BeTrue(), "a wake line has no card to re-read")
+		})
+
 		It("is false for a missing card", func() {
 			Expect(guard().DeliveryAnswerStillWaiting(ctx, &PaneDelivery{
 				SessionID:   pollSessionID,

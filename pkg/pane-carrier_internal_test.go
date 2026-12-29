@@ -820,6 +820,30 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
 		})
 
+		// Reviewer blocking finding: the fixed limit of Enters is enforced inside
+		// the submit loop, not only before it.
+		It("stops the Enter loop at the fixed limit of Enters inside one submit", func() {
+			carrier.submitAttempts = 3
+			t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+			carrier.now = func() time.Time { return t0 }
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			delivery.PendingEnterSent = true
+			delivery.PendingEnterCount = maxStrandedEnters - 1
+			delivery.PendingEnterAt = t0.Add(-time.Hour)
+			writer.swallowEnter = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			transcript.holds[sessionID] = false
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("waiting for the transcript"))
+			Expect(reason).To(ContainSubstring(strconv.Itoa(maxStrandedEnters) + " Enters"))
+			Expect(writer.sent).To(HaveLen(1), "only the last allowed Enter is sent")
+		})
+
 		It("recognises its own leftover and submits it without retyping", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
