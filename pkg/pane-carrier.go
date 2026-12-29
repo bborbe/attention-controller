@@ -1068,6 +1068,9 @@ func (c *paneCarrier) resolveDeliveryPane(
 		return DeliveryRetry, 0, "terminal lookup failed for session " +
 			shortID(delivery.SessionID) + " — retrying"
 	case SessionTTYNoTerminal:
+		if verdict, pane, why, ok := c.parkedDeliveryPane(ctx, delivery); ok {
+			return verdict, pane, why
+		}
 		return c.noPaneVerdict(ctx, delivery.SessionID, delivery.AnswerMechanism,
 			"session "+shortID(delivery.SessionID)+" has no live process with a tty")
 	}
@@ -1089,10 +1092,72 @@ func (c *paneCarrier) resolveDeliveryPane(
 		if isTransientPaneReason(reason) {
 			return DeliveryRetry, 0, reason
 		}
+		if verdict, pane, why, ok := c.parkedDeliveryPane(ctx, delivery); ok {
+			return verdict, pane, why
+		}
 		return DeliveryRefuse, 0, reason
 	}
 	delivery.Pane = pane
 	return DeliveryOK, pane, reason
+}
+
+// parkedSessionFor returns the interactive session parked on sessionID when
+// the registry and the transcript both prove it: the writer's lookup proves
+// exactly one record naming parkedJobId == sessionID, an alive process and a
+// matching start time; the parked session's transcript ends with a
+// `continued-in` to sessionID and has no later events.
+func (c *paneCarrier) parkedSessionFor(ctx context.Context, sessionID string) (string, bool) {
+	lookup, ok := c.writer.(ParkedSessionLookup)
+	if !ok {
+		return "", false
+	}
+	entry, ok := lookup.ParkedSessionFor(ctx, sessionID)
+	if !ok || entry.SessionID == "" {
+		return "", false
+	}
+	endReader, ok := c.transcripts.(continuationEndReader)
+	if !ok || !endReader.ContinuationEndsAt(entry.SessionID, sessionID) {
+		return "", false
+	}
+	return entry.SessionID, true
+}
+
+// parkedDeliveryPane resolves a continued session's delivery target when its
+// own tty has no pane: the pane of the interactive session parked on it — the
+// only terminal that reaches the continued session.
+//
+// ⚠️ The turn state is read from the LIVE session's transcript (delivery
+// SessionID), never the parked session's frozen one: a mid-turn live session
+// is not typed into even when the old pane looks idle.
+func (c *paneCarrier) parkedDeliveryPane(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) (DeliveryVerdict, int, string, bool) {
+	parked, ok := c.parkedSessionFor(ctx, delivery.SessionID)
+	if !ok {
+		return "", 0, "", false
+	}
+	if !c.transcripts.AtPrompt(delivery.SessionID) {
+		return DeliveryRetry, 0,
+			"session " + shortID(delivery.SessionID) +
+				" is mid-turn (the live transcript has no turn end after its last activity) — no keystroke sent", true
+	}
+	want, ttyState := c.lookupSessionTTY(ctx, parked)
+	if ttyState != SessionTTYFound || want == "" {
+		return "", 0, "", false
+	}
+	if res := c.writer.SessionPane(ctx, parked); res.Found {
+		delivery.Pane = res.PaneID
+		return DeliveryOK, res.PaneID, "resolved pane " + strconv.Itoa(res.PaneID) +
+			" for session " + shortID(delivery.SessionID) + " via the parked session " +
+			shortID(parked), true
+	}
+	pane, found, reason := c.paneForSession(ctx, parked, want)
+	if !found {
+		return "", 0, "", false
+	}
+	delivery.Pane = pane
+	return DeliveryOK, pane, reason, true
 }
 
 // lookupSessionTTY returns the session's tty and lookup state, retrying a

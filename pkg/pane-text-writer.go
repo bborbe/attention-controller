@@ -918,6 +918,49 @@ type sessionProcessRecord struct {
 	// ProcStart is the session process's start time in UTC (`Wed Dec 23
 	// 23:50:08 2026`); a pid whose start time differs names another process.
 	ProcStart string `json:"procStart"`
+	// ParkedJobID names the background job this interactive session was parked
+	// on when it continued under a new session id (`parkedJobId` in the
+	// registry). Empty for a session that is not parked.
+	ParkedJobID string `json:"parkedJobId"`
+}
+
+// ParkedSessionLookup is an optional PaneTextWriter interface: the interactive
+// session parked on a background job id, when the registry proves it.
+type ParkedSessionLookup interface {
+	ParkedSessionFor(ctx context.Context, jobID string) (SessionEntry, bool)
+}
+
+// ParkedSessionFor returns the session whose registry record has parkedJobId
+// == jobID, when exactly one record names it and that record's process is
+// alive and is the one the record describes (pid and start time). A stale
+// record, a dead or reused pid, or several records naming the job answer
+// false: a stale parkedJobId must never send an answer into another
+// conversation.
+func (w *wrapperPaneTextWriter) ParkedSessionFor(
+	ctx context.Context,
+	jobID string,
+) (SessionEntry, bool) {
+	records := w.sessionRegistry().listParked(ctx, w.sessionsDir(), jobID)
+	if len(records) != 1 {
+		return SessionEntry{}, false
+	}
+	record := records[0]
+	if record.SessionID == "" || record.PID <= 0 || !processAlive(record.PID) {
+		return SessionEntry{}, false
+	}
+	row, err := w.readDtachProc(ctx, record.PID)
+	if err != nil {
+		return SessionEntry{}, false
+	}
+	if !dtachStartMatches(record.ProcStart, row.Started) {
+		return SessionEntry{}, false
+	}
+	return SessionEntry{
+		SessionID:  record.SessionID,
+		PID:        record.PID,
+		Entrypoint: record.Entrypoint,
+		CWD:        record.CWD,
+	}, true
 }
 
 // sessionRegistryCache caches the session registry directory's parsed files
@@ -1051,6 +1094,52 @@ func (c *sessionRegistryCache) lookup(
 	}
 	c.pruneAbsentFiles(entries)
 	return c.findRecord(ctx, sessionsDir, sessionID, entries)
+}
+
+// listParked returns the registry records whose parkedJobId is jobID: the
+// interactive sessions parked when they continued into that background job.
+// An unreadable directory or entry yields no records; the caller treats none
+// as "not parked" and refuses, as before.
+func (c *sessionRegistryCache) listParked(
+	ctx context.Context,
+	sessionsDir string,
+	jobID string,
+) []sessionProcessRecord {
+	if sessionsDir == "" || jobID == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dir != sessionsDir {
+		c.dir = sessionsDir
+		c.files = map[string]sessionRegistryFileEntry{}
+		c.ttys = map[string]sessionTTYCacheEntry{}
+		c.sessionFiles = map[string]string{}
+	}
+	entries, err := os.ReadDir(sessionsDir)
+	if err != nil {
+		return nil
+	}
+	c.pruneAbsentFiles(entries)
+	var out []sessionProcessRecord
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return out
+		default:
+		}
+		cached, entryErr := c.fileRecord(ctx, sessionsDir, entry)
+		if entryErr != nil || !cached.valid {
+			continue
+		}
+		if cached.record.ParkedJobID == jobID {
+			out = append(out, cached.record)
+		}
+	}
+	return out
 }
 
 // lookupIndexed serves a lookup for a session the index already maps to its
