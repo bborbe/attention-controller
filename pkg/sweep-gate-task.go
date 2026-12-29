@@ -61,6 +61,10 @@ type SweepGateTask struct {
 	// UpdatedAt is the page's own change instant, standing in for the file
 	// mtime the script stat'd. The idle-stuck rule measures the age of this.
 	UpdatedAt time.Time
+	// DeferDate is the page's raw `defer_date` scalar (empty when absent). The
+	// classifier compares its deferred state across ticks: a row crossing from
+	// deferred to due is the `defer due` actionable transition.
+	DeferDate string
 	// Liveness and Stuck are filled by enrichment, never by the read.
 	Liveness SweepGateLiveness
 	Stuck    bool

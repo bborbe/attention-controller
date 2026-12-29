@@ -339,6 +339,7 @@ func sweepGateReadTask(
 		ProgressHash: SweepGateProgressHash(document.Body),
 		Met:          SweepGateCheckboxCount(document.Body),
 		UpdatedAt:    sweepGateUpdatedAt(item.UpdatedAt),
+		DeferDate:    item.DeferDateRaw,
 		Liveness:     SweepGateLivenessNone,
 	}, nil
 }
