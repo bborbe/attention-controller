@@ -89,6 +89,7 @@ func NewAttentionStreamHandler(
 		subjectLookup:   options.subjectLookup,
 		records:         options.records,
 		recordProjector: options.recordProjector,
+		questionEnded:   options.questionEnded,
 	}
 	// ⚠️ One renderer per handler, and the handler is built once per process
 	// (`factory.CreateAttentionStreamHandler` is called from
@@ -117,10 +118,13 @@ type attentionStreamHandler struct {
 	// the session records, exactly as the board read handler does.
 	records         pkg.SessionRecordStore
 	recordProjector pkg.SessionRecordProjector
-	pagesMu         sync.Mutex
-	pagesAt         time.Time
-	pages           *pkg.SessionPageIndex
-	board           *boardRenderer
+	// questionEnded is the transcript evidence that a record's open question is
+	// over, so a stream render drops the card the same way a board read does.
+	questionEnded pkg.QuestionEndedChecker
+	pagesMu       sync.Mutex
+	pagesAt       time.Time
+	pages         *pkg.SessionPageIndex
+	board         *boardRenderer
 }
 
 // sessionPages returns the session→goal/topic index, rebuilt at most once per
@@ -514,7 +518,7 @@ func (a *attentionStreamHandler) render(
 	var recordCards map[pkg.ItemID]recordCardInfo
 	if a.records != nil && a.recordProjector != nil {
 		recordItems, cards, recordErr := recordBoardItems(
-			ctx, items, a.records, a.recordProjector,
+			ctx, items, a.records, a.recordProjector, a.questionEnded,
 		)
 		if recordErr != nil {
 			glog.Warningf("stream session-record read failed: %v", recordErr)

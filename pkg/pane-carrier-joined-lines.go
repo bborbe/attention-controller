@@ -232,13 +232,15 @@ func (c *paneCarrier) joinedDeliveries(joined joinedLines) ([]*PaneDelivery, str
 			return nil, "one answer names no card"
 		}
 		delivery := &PaneDelivery{
-			SessionID:    part.sessionID,
-			StoreItemID:  storeItemID,
-			AnswerID:     part.answerID,
-			AnswerStamp:  answerStamp,
-			PendingLine:  part.line,
-			PendingAt:    part.at,
-			HasPendingAt: part.hasAt,
+			SessionID:          part.sessionID,
+			StoreItemID:        storeItemID,
+			AnswerID:           part.answerID,
+			AnswerStamp:        answerStamp,
+			PendingLine:        part.line,
+			PendingAt:          part.at,
+			HasPendingAt:       part.hasAt,
+			PendingAtSessionID: part.atSessionID,
+			PendingAtTime:      part.atTime,
 		}
 		if c.holdsLine(delivery, part.line, delivery.since()) {
 			return nil, "one already reached the session"

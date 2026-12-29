@@ -340,23 +340,27 @@ type AttentionStore interface {
 
 	// RecordSubmitIntent writes the line+offset a delivery typed, BEFORE the
 	// Enter, so a restart reads it instead of losing the in-process pending marker
-	// to a crash. See SubmitIntentStore.
+	// to a crash. offsetSessionID is the session whose transcript file the byte
+	// mark was read from. See SubmitIntentStore.
 	RecordSubmitIntent(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 
 	// RecordSubmitIntentEnter marks the submit-intent as having sent an Enter
-	// for its line, keeping "typed" and "Enter sent" apart.
+	// for its line, keeping "typed" and "Enter sent" apart. offsetSessionID is
+	// the session whose transcript file the byte mark was read from.
 	RecordSubmitIntentEnter(
 		ctx context.Context,
 		itemID ItemID,
 		line string,
 		offset int64,
 		hasOffset bool,
+		offsetSessionID string,
 	) error
 
 	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.
@@ -1330,6 +1334,16 @@ type HistoryFilter struct {
 	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
 	// `dnfc19wabg5s2` as well.
 	RequestID string
+	// QuestionID keeps items whose `question_id` is exactly this — the question's
+	// own id (the hook's content-hash event key or the tool-use id), not the
+	// store's item id.
+	//
+	// ⚠️ It exists because a hook-created question item carries a content hash as
+	// its `dedup_key` and the question id only in `question_id`, so a
+	// DedupKeyPrefix lookup misses it entirely. It is an EXACT match for the same
+	// reason RequestID is: a prefix would answer a lookup for one question with
+	// another sharing its first characters.
+	QuestionID string
 	// AnsweredFrom keeps items whose `answered_at` is at or after this instant
 	// (inclusive). An unanswered item carries no `answered_at` and never matches
 	// a time-narrowed read. Absent means unbounded on the lower side.

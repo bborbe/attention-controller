@@ -26,6 +26,7 @@ type handlerOptions struct {
 	vaultName       string
 	records         pkg.SessionRecordStore
 	recordProjector pkg.SessionRecordProjector
+	questionEnded   pkg.QuestionEndedChecker
 }
 
 // WithVaultPages gives the handler the goal/topic snapshot its session→page
@@ -65,6 +66,18 @@ func WithSessionRecords(
 	return func(o *handlerOptions) {
 		o.records = records
 		o.recordProjector = projector
+	}
+}
+
+// WithQuestionEndedChecker gives the board the transcript evidence that a
+// session record's open question is provably over. A record card whose question
+// ended is omitted from the board: the record's question is retired only by a
+// hook event or a newer question, so a cancelled menu — which emits no hook
+// event — would otherwise leave the card on the board until the next question.
+// Without it the board keeps rendering every open record question.
+func WithQuestionEndedChecker(checker pkg.QuestionEndedChecker) Option {
+	return func(o *handlerOptions) {
+		o.questionEnded = checker
 	}
 }
 

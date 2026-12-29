@@ -44,6 +44,7 @@ func recordBoardItems(
 	items pkg.Items,
 	records pkg.SessionRecordStore,
 	projector pkg.SessionRecordProjector,
+	questionEnded pkg.QuestionEndedChecker,
 ) (pkg.Items, map[pkg.ItemID]recordCardInfo, error) {
 	all, err := records.List(ctx)
 	if err != nil {
@@ -92,6 +93,15 @@ func recordBoardItems(
 		}
 		item := recordBoardItem(read, match)
 		if item.ItemID == "" {
+			continue
+		}
+		// A record card whose question is provably over by the transcript is off
+		// the board: the record's open question is retired only by a hook event
+		// or a newer question, so a cancelled, refused or timed-out menu leaves
+		// it open while the store item (if any) already closed. The check is
+		// per question — the same text asked again right after a cancel has no
+		// tool_result for the new call and keeps its card.
+		if pkg.RecordQuestionEndedByTranscript(ctx, questionEnded, read) {
 			continue
 		}
 		out = append(out, item)

@@ -210,6 +210,14 @@ func (f *wideTailTranscript) HoldsLine(sessionID, line string, since *int64) boo
 	return f.fakeTranscriptReader.HoldsLine(sessionID, line, since)
 }
 
+// HoldsLineAcrossContinuation keeps the wide-tail script on the continuation
+// path: the embedded fake would otherwise answer from its maps.
+func (f *wideTailTranscript) HoldsLineAcrossContinuation(
+	sessionID, line string, since *int64, _ string, _ time.Time,
+) bool {
+	return f.HoldsLine(sessionID, line, since)
+}
+
 var _ = Describe("pane carrier dtach socket route", func() {
 	const (
 		sessionID = "11111111-2222-3333-4444-555555555555"
@@ -1070,7 +1078,9 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Expect(reason).To(ContainSubstring("composer holds text this delivery did not type"))
 		Expect(writer.sends).To(BeEmpty())
-		Expect(carrier.typedHere(dtachTypedKey(sessionID), sessionID, "untied old text")).To(BeFalse(),
+		Expect(
+			carrier.typedHere(dtachTypedKey(sessionID), sessionID, "untied old text"),
+		).To(BeFalse(),
 			"the untied record is dropped so it is foreign text")
 	})
 
@@ -1165,23 +1175,26 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(guard.calls).To(BeNumerically(">=", 1))
 	})
 
-	It("never presses Enter when the pointer poll takes the answer between typing and the Enter", func() {
-		writer.statuses[sessionID] = "shell"
-		transcript.atPrompt[sessionID] = true
-		guard := &fakeAnswerGuard{waiting: false}
-		carrier.SetAnswerGuard(guard)
-		writer.screens = []string{dtachScreen("")}
-		writer.onSend = func(text string) {
-			if text == line {
-				writer.screens = []string{dtachScreen(text)}
+	It(
+		"never presses Enter when the pointer poll takes the answer between typing and the Enter",
+		func() {
+			writer.statuses[sessionID] = "shell"
+			transcript.atPrompt[sessionID] = true
+			guard := &fakeAnswerGuard{waiting: false}
+			carrier.SetAnswerGuard(guard)
+			writer.screens = []string{dtachScreen("")}
+			writer.onSend = func(text string) {
+				if text == line {
+					writer.screens = []string{dtachScreen(text)}
+				}
 			}
-		}
-		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
-		Expect(writer.sends).To(HaveLen(1), "the text was typed, the Enter was not sent")
-		Expect(writer.sends[0].text).To(Equal(line))
-	})
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+			Expect(writer.sends).To(HaveLen(1), "the text was typed, the Enter was not sent")
+			Expect(writer.sends[0].text).To(Equal(line))
+		},
+	)
 
 	It("presses Enter when the answer still waits for delivery", func() {
 		writer.statuses[sessionID] = "shell"

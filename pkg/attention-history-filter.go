@@ -18,15 +18,17 @@ import (
 // historyMatcher is a merged HistoryFilter, prepared for the walk. The zero
 // value matches everything.
 type historyMatcher struct {
-	ids             map[ProducerID]struct{}
-	producerNeedles [][]byte
-	prefix          DedupKey
-	prefixNeedle    []byte
-	ratedOnly       bool
-	requestID       string
-	requestIDNeedle []byte
-	answeredFrom    *libtime.DateTime
-	answeredTo      *libtime.DateTime
+	ids              map[ProducerID]struct{}
+	producerNeedles  [][]byte
+	prefix           DedupKey
+	prefixNeedle     []byte
+	ratedOnly        bool
+	requestID        string
+	requestIDNeedle  []byte
+	questionID       string
+	questionIDNeedle []byte
+	answeredFrom     *libtime.DateTime
+	answeredTo       *libtime.DateTime
 }
 
 // newHistoryMatcher merges the filters and builds the raw-byte needles.
@@ -50,6 +52,9 @@ func newHistoryMatcher(filters []HistoryFilter) historyMatcher {
 		if f.RequestID != "" {
 			m.requestID = f.RequestID
 		}
+		if f.QuestionID != "" {
+			m.questionID = f.QuestionID
+		}
 		if f.AnsweredFrom != nil {
 			m.answeredFrom = f.AnsweredFrom
 		}
@@ -59,6 +64,7 @@ func newHistoryMatcher(filters []HistoryFilter) historyMatcher {
 	}
 	m.prefixNeedle = dedupKeyPrefixNeedle(m.prefix)
 	m.requestIDNeedle = requestIDNeedle(m.requestID)
+	m.questionIDNeedle = questionIDNeedle(m.questionID)
 	return m
 }
 
@@ -118,6 +124,21 @@ func requestIDNeedle(requestID string) []byte {
 	return append([]byte(`"request_id":`), value...)
 }
 
+// questionIDNeedle is the field as the store encoded it, closing quote included,
+// so it matches only the exact question id. Same rule as requestIDNeedle: the
+// closing quote is what keeps a lookup for one question from answering with
+// every question sharing its first characters.
+func questionIDNeedle(questionID string) []byte {
+	if questionID == "" {
+		return nil
+	}
+	value, err := json.Marshal(questionID)
+	if err != nil {
+		return nil
+	}
+	return append([]byte(`"question_id":`), value...)
+}
+
 // mayMatch reports whether the raw entry could pass every set filter. It can
 // only rule an entry OUT; a read error answers true so the decode that follows
 // reports it.
@@ -149,7 +170,7 @@ func (m historyMatcher) producerIDs() []ProducerID {
 // row, so the walk skips the read entirely rather than testing each needle.
 func (m historyMatcher) narrows() bool {
 	return len(m.ids) > 0 || m.prefix != "" || m.ratedOnly || m.requestID != "" ||
-		m.hasAnsweredRange()
+		m.questionID != "" || m.hasAnsweredRange()
 }
 
 // hasAnsweredRange reports whether the matcher carries an answered_at bound.
@@ -181,6 +202,12 @@ func (m historyMatcher) mayMatchBytes(v []byte) bool {
 	// entirely (`omitempty`), so this needle rules those rows out rather than
 	// matching an empty value — which is what a lookup for a real gate wants.
 	if m.requestIDNeedle != nil && !bytes.Contains(v, m.requestIDNeedle) {
+		return false
+	}
+	// ⚠️ A question card created before the field existed omits `question_id`
+	// entirely (`omitempty`), so this needle rules those rows out rather than
+	// matching an empty value.
+	if m.questionIDNeedle != nil && !bytes.Contains(v, m.questionIDNeedle) {
 		return false
 	}
 	// ⚠️ An unanswered item omits `answered_at` entirely (`omitempty`), so the
@@ -215,6 +242,9 @@ func (m historyMatcher) matches(item Item) bool {
 		return false
 	}
 	if m.requestID != "" && item.RequestID != m.requestID {
+		return false
+	}
+	if m.questionID != "" && item.QuestionID != m.questionID {
 		return false
 	}
 	return m.matchesAnsweredRange(item)

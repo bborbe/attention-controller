@@ -16,19 +16,22 @@ import (
 )
 
 // RecordSubmitIntent writes the intent BEFORE the Enter, so a crash cannot lose
-// the line+offset the in-process pending marker held.
+// the line+offset the in-process pending marker held. offsetSessionID is the
+// session whose transcript file the byte mark was read from.
 func (a *attentionStore) RecordSubmitIntent(
 	ctx context.Context,
 	itemID ItemID,
 	line string,
 	offset int64,
 	hasOffset bool,
+	offsetSessionID string,
 ) error {
 	intent := SubmitIntent{
-		Line:       line,
-		Offset:     offset,
-		HasOffset:  hasOffset,
-		RecordedAt: a.currentDateTimeGetter.Now(),
+		Line:            line,
+		Offset:          offset,
+		HasOffset:       hasOffset,
+		OffsetSessionID: offsetSessionID,
+		RecordedAt:      a.currentDateTimeGetter.Now(),
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.submitIntents.Add(ctx, tx, itemID.String(), intent)
@@ -49,6 +52,7 @@ func (a *attentionStore) RecordSubmitIntentEnter(
 	line string,
 	offset int64,
 	hasOffset bool,
+	offsetSessionID string,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
@@ -60,10 +64,11 @@ func (a *attentionStore) RecordSubmitIntentEnter(
 				return err
 			}
 			intent = &SubmitIntent{
-				Line:       line,
-				Offset:     offset,
-				HasOffset:  hasOffset,
-				RecordedAt: now,
+				Line:            line,
+				Offset:          offset,
+				HasOffset:       hasOffset,
+				OffsetSessionID: offsetSessionID,
+				RecordedAt:      now,
 			}
 		}
 		if intent.Line == "" {

@@ -116,6 +116,7 @@ func NewAttentionBoardReadHandler(
 				if options.records != nil && options.recordProjector != nil {
 					recordItems, cards, recordErr := recordBoardItems(
 						ctx, items, options.records, options.recordProjector,
+						options.questionEnded,
 					)
 					if recordErr != nil {
 						// An unreadable record store degrades to the attention

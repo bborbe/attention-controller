@@ -833,8 +833,9 @@ func (n *notifyingAttentionStore) RecordSubmitIntent(
 	line string,
 	offset int64,
 	hasOffset bool,
+	offsetSessionID string,
 ) error {
-	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset)
+	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset, offsetSessionID)
 }
 
 // RecordSubmitIntentEnter delegates and never signals, for the same reason
@@ -845,8 +846,11 @@ func (n *notifyingAttentionStore) RecordSubmitIntentEnter(
 	line string,
 	offset int64,
 	hasOffset bool,
+	offsetSessionID string,
 ) error {
-	return n.store.RecordSubmitIntentEnter(ctx, itemID, line, offset, hasOffset)
+	return n.store.RecordSubmitIntentEnter(
+		ctx, itemID, line, offset, hasOffset, offsetSessionID,
+	)
 }
 
 // SubmitIntent delegates and never signals: it is a read.

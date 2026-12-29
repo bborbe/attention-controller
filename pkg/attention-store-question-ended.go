@@ -292,14 +292,13 @@ func (a *attentionStore) answerReachedTranscript(item *Item) bool {
 	// record. Reading only the old transcript misses an answer that reached the
 	// continued session, and the held answer is then marked failed.
 	if reader, ok := a.transcriptLineReader.(continuationProofReader); ok {
-		return reader.HoldsLineAcrossContinuation(sessionID, line, &zero, time.Time{})
+		return reader.HoldsLineAcrossContinuation(sessionID, line, &zero, "", time.Time{})
 	}
 	// ⚠️ Resolve the transcript path from the cached Paths() snapshot and scan
-	// that path: HoldsLine calls Path, which globs every project directory on
-	// each call, and the reconciler asks this for every held card every 15 s.
-	// A reader that cannot scan a given path (a test fake) falls back to
-	// HoldsLine. A missing session in the snapshot costs no glob at all; the
-	// snapshot itself re-walks only when the project-directory set moved.
+	// that path: Path reads the same cached snapshot, but resolving a session's
+	// candidates per card per 15 s pass adds up, and the snapshot re-walks only
+	// when a project directory's stamp moves. A reader that cannot scan a given
+	// path (a test fake) falls back to HoldsLine.
 	if scanner, ok := a.transcriptLineReader.(interface {
 		HoldsLineAt(path string, line string, since *int64) bool
 	}); ok {

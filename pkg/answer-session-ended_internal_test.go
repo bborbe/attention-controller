@@ -1266,13 +1266,11 @@ var _ = Describe("a held answer when its session ends", func() {
 	It(
 		"resolves the transcript path from the cached snapshot instead of globbing per card",
 		func() {
-			reader := &countingLineReader{
-				fakeTranscriptReader: &fakeTranscriptReader{
-					pathBySess: map[string]string{sessionEndedID: "/fake/transcript.jsonl"},
-					holdsAny:   map[string]bool{sessionEndedID: true},
-				},
-				holds: true,
+			fake := &fakeTranscriptReader{
+				pathBySess: map[string]string{sessionEndedID: "/fake/transcript.jsonl"},
+				holdsAny:   map[string]bool{sessionEndedID: true},
 			}
+			reader := &countingLineReader{TranscriptReader: fake, holds: true}
 			s2 := storeWithReader(reader)
 			item := answerCardOn(s2, pushCardOn(s2, "counting-reader-1", nil))
 			live.live = false
@@ -1283,10 +1281,49 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(AnsweredState))
 			Expect(reader.atCalls).To(Equal(1), "the resolved path is scanned directly")
-			Expect(reader.holdCalls).To(BeEmpty(), "no per-card HoldsLine call")
-			Expect(reader.pathCalls).To(Equal(0), "no per-card Path glob")
-			Expect(reader.pathsCalls).To(BeNumerically(">=", 1),
+			Expect(fake.holdCalls).To(BeEmpty(), "no per-card HoldsLine call")
+			Expect(fake.pathCalls).To(Equal(0), "no per-card Path glob")
+			Expect(fake.pathsCalls).To(BeNumerically(">=", 1),
 				"the path comes from the cached Paths snapshot")
+		},
+	)
+
+	It(
+		"keeps the transcript walk count flat across several held cards and reconcile cycles",
+		func() {
+			realReader, ok := NewTranscriptReader(GinkgoT().TempDir()).(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			globCalls := 0
+			realReader.globPaths = func(pattern string) ([]string, error) {
+				globCalls++
+				return filepath.Glob(pattern)
+			}
+			reader := &countingProofReader{transcriptReader: realReader}
+			s2 := storeWithReader(reader)
+			items := []Item{
+				answerCardOn(s2, pushCardOn(s2, "walk-1", nil)),
+				answerCardOn(s2, pushCardOn(s2, "walk-2", nil)),
+				answerCardOn(s2, pushCardOn(s2, "walk-3", nil)),
+			}
+			live.live = false
+			clock.SetNow(at(3 * time.Minute))
+			for cycle := 1; cycle <= 3; cycle++ {
+				jobOn(s2).cycle(ctx)
+				for _, item := range items {
+					got, err := s2.Get(ctx, item.ItemID)
+					Expect(err).To(BeNil())
+					Expect(got.State).To(Equal(OpenState),
+						"cycle %d: the held card stays open (session gone, before the final bound)", cycle)
+					Expect(
+						got.Answer,
+					).NotTo(BeNil(), "cycle %d: the held card keeps its answer", cycle)
+				}
+			}
+
+			Expect(reader.proofCalls).To(BeNumerically(">=", 9),
+				"three held cards are looked up in each of the three cycles")
+			Expect(globCalls).To(Equal(1),
+				"three held cards over three reconcile cycles walk the unchanged tree once")
 		},
 	)
 
@@ -1572,8 +1609,12 @@ func (s clearFailStore) ClearSessionEnded(_ context.Context, _ ItemID) (*Item, e
 // countingLineReader wraps the fake transcript reader and counts which
 // resolution surface the store used: Paths (cached snapshot), HoldsLineAt (a
 // resolved path) or HoldsLine/Path (the per-card glob).
+//
+// ⚠️ It embeds the TranscriptReader INTERFACE, not the fake: the fake also
+// implements the continuation proof, and the store would take that route instead
+// of the snapshot scan this reader counts.
 type countingLineReader struct {
-	*fakeTranscriptReader
+	TranscriptReader
 	atCalls int
 	holds   bool
 }
@@ -1581,4 +1622,24 @@ type countingLineReader struct {
 func (c *countingLineReader) HoldsLineAt(path string, line string, since *int64) bool {
 	c.atCalls++
 	return c.holds
+}
+
+// countingProofReader counts the held-answer reconcile's transcript lookups on
+// the REAL reader, whose continuation proof is the path the store takes.
+type countingProofReader struct {
+	*transcriptReader
+	proofCalls int
+}
+
+func (c *countingProofReader) HoldsLineAcrossContinuation(
+	sessionID string,
+	line string,
+	since *int64,
+	sinceSessionID string,
+	notBefore time.Time,
+) bool {
+	c.proofCalls++
+	return c.transcriptReader.HoldsLineAcrossContinuation(
+		sessionID, line, since, sinceSessionID, notBefore,
+	)
 }

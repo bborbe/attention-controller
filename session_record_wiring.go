@@ -166,8 +166,18 @@ func (a *application) registerBoardWithSessionSurfaces(
 	if err != nil {
 		return nil, nil, libtime.Duration(0), err
 	}
+	// The board's record cards read the same transcript evidence the reconciler
+	// does. Probe mode builds no checker: it must read nothing outside its own
+	// datadir, and its transcript root holds no session.
+	var questionEnded pkg.QuestionEndedChecker
+	if !a.ProbeMode {
+		questionEnded, err = a.newQuestionEndedChecker(ctx, liveness)
+		if err != nil {
+			return nil, nil, libtime.Duration(0), err
+		}
+	}
 	if err := a.registerBoardRoutes(
-		ctx, router, deps, provenance, buildIdentity, records, projector,
+		ctx, router, deps, provenance, buildIdentity, records, projector, questionEnded,
 	); err != nil {
 		return nil, nil, libtime.Duration(0), err
 	}
@@ -268,9 +278,10 @@ func (a *application) addSessionRecordJobs(
 	attention pkg.AttentionStore,
 	store pkg.SessionRecordService,
 	liveness pkg.SessionLivenessChecker,
+	notifier pkg.AttentionChangeNotifier,
 ) error {
 	if !a.ProbeMode {
 		runner.Add(ctx, store.Run)
 	}
-	return a.addQuestionReconcile(ctx, runner, attention, store, liveness)
+	return a.addQuestionReconcile(ctx, runner, attention, store, liveness, notifier)
 }

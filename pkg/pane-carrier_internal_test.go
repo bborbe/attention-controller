@@ -291,12 +291,49 @@ type fakeTranscriptReader struct {
 	// pollAnswered scripts the pointer-poll read: a session absent from the map
 	// has no poll ANSWERED result in its transcript.
 	pollAnswered map[string]bool
+	// markSessionID scripts the newest session in the continuation chain: a
+	// session absent from the map is its own newest session.
+	markSessionID map[string]string
 }
 
 // PollAnswered reports the scripted pointer-poll read, or false for a session
 // absent from the map — the fail-closed direction the real reader takes.
 func (f *fakeTranscriptReader) PollAnswered(sessionID string, _ string, _ time.Time) bool {
 	return f.pollAnswered[sessionID]
+}
+
+// OffsetAcrossContinuation scripts the newest transcript's mark: the session id
+// is markSessionID[sessionID] when set (a continued session), else the asker.
+func (f *fakeTranscriptReader) OffsetAcrossContinuation(
+	sessionID string,
+) (transcriptProofMark, bool) {
+	offset, ok := f.offsets[sessionID]
+	if !ok {
+		return transcriptProofMark{}, false
+	}
+	markSession := sessionID
+	if s := f.markSessionID[sessionID]; s != "" {
+		markSession = s
+	}
+	return transcriptProofMark{SessionID: markSession, Offset: offset, HasOffset: true}, true
+}
+
+func (f *fakeTranscriptReader) HoldsLineAcrossContinuation(
+	sessionID string,
+	line string,
+	since *int64,
+	_ string,
+	_ time.Time,
+) bool {
+	return f.HoldsLine(sessionID, line, since)
+}
+
+func (f *fakeTranscriptReader) PollAnsweredAcrossContinuation(
+	sessionID string,
+	itemID string,
+	since time.Time,
+) bool {
+	return f.PollAnswered(sessionID, itemID, since)
 }
 
 func (f *fakeTranscriptReader) Path(sessionID string) string {
@@ -849,7 +886,9 @@ var _ = Describe("pane carrier", func() {
 			writer.composerLine[7] = line
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("Enter was already sent — waiting for the transcript"))
+			Expect(
+				reason,
+			).To(ContainSubstring("Enter was already sent — waiting for the transcript"))
 			Expect(writer.sent).To(BeEmpty())
 		})
 
@@ -911,7 +950,9 @@ var _ = Describe("pane carrier", func() {
 			carrier.intents = &fakeSubmitIntents{enterErr: errors.New("store unavailable")}
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("submit intent could not be recorded — no Enter sent"))
+			Expect(
+				reason,
+			).To(ContainSubstring("submit intent could not be recorded — no Enter sent"))
 			Expect(writer.sent).To(HaveLen(1), "only the typed line; no Enter")
 			Expect(writer.sent[0].text).NotTo(Equal("\r"))
 		})
@@ -980,21 +1021,24 @@ var _ = Describe("pane carrier", func() {
 			},
 		)
 
-		It("keeps the pane-route answer retryable when no Enter was sent and the line left the composer", func() {
-			line := "Operator answer, via attention board: allow [" + storeID + "]"
-			delivery.PendingLine = line
-			delivery.PendingAt = 50
-			delivery.HasPendingAt = true
-			delivery.PendingEnterProven = true
-			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("no Enter sent"))
-			Expect(isUncertainDelivery(reason)).To(BeFalse())
-			Expect(delivery.PendingLine).To(BeEmpty())
-			Expect(delivery.PriorAttempt).To(BeTrue(),
-				"the next attempt searches the whole transcript before retyping")
-			Expect(writer.sent).To(BeEmpty())
-		})
+		It(
+			"keeps the pane-route answer retryable when no Enter was sent and the line left the composer",
+			func() {
+				line := "Operator answer, via attention board: allow [" + storeID + "]"
+				delivery.PendingLine = line
+				delivery.PendingAt = 50
+				delivery.HasPendingAt = true
+				delivery.PendingEnterProven = true
+				verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+				Expect(verdict).To(Equal(DeliveryRetry))
+				Expect(reason).To(ContainSubstring("no Enter sent"))
+				Expect(isUncertainDelivery(reason)).To(BeFalse())
+				Expect(delivery.PendingLine).To(BeEmpty())
+				Expect(delivery.PriorAttempt).To(BeTrue(),
+					"the next attempt searches the whole transcript before retyping")
+				Expect(writer.sent).To(BeEmpty())
+			},
+		)
 
 		It("does not prove non-delivery when the Enter guard refuses on a later attempt", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
@@ -1033,20 +1077,23 @@ var _ = Describe("pane carrier", func() {
 			Expect(delivery.PendingEnterProven).To(BeFalse())
 		})
 
-		It("does not prove non-delivery when the composer holds a short prefix of the line", func() {
-			line := "Operator answer, via attention board: allow [" + storeID + "]"
-			delivery.PendingLine = line
-			delivery.PendingAt = 50
-			delivery.HasPendingAt = true
-			// A short draft is the line still drawing: clearing and retyping it
-			// would duplicate the text.
-			writer.composer[7] = ComposerBusy
-			writer.composerLine[7] = line[:len(line)/2]
-			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("no Enter sent"))
-			Expect(delivery.PendingEnterProven).To(BeFalse())
-		})
+		It(
+			"does not prove non-delivery when the composer holds a short prefix of the line",
+			func() {
+				line := "Operator answer, via attention board: allow [" + storeID + "]"
+				delivery.PendingLine = line
+				delivery.PendingAt = 50
+				delivery.HasPendingAt = true
+				// A short draft is the line still drawing: clearing and retyping it
+				// would duplicate the text.
+				writer.composer[7] = ComposerBusy
+				writer.composerLine[7] = line[:len(line)/2]
+				verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
+				Expect(verdict).To(Equal(DeliveryRetry))
+				Expect(reason).To(ContainSubstring("no Enter sent"))
+				Expect(delivery.PendingEnterProven).To(BeFalse())
+			},
+		)
 
 		It("stays uncertain when the composer is unreadable at the Enter guard", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
