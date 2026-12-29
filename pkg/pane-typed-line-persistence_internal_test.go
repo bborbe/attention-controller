@@ -8,6 +8,7 @@ import (
 	"context"
 	"time"
 
+	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -298,5 +299,43 @@ var _ = Describe("pane typed-line persistence", func() {
 		Expect(restored.enterSent).To(BeFalse())
 		Expect(restored.enterCount).To(BeZero())
 		Expect(restored.enterAt.Time().IsZero()).To(BeTrue())
+	})
+
+	// The real store round-trip: the JSON encoding of the new fields (omitempty)
+	// and the decoding of a record written before they existed.
+	It("round-trips PaneTypedLine through the real store", func() {
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		realStore := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		lastEnter := libtime.DateTime(t0)
+		Expect(realStore.RecordTypedLine(ctx, 7, PaneTypedLine{
+			SessionID: sessionID, Line: "answer line", At: 50, HasAt: true,
+			StoreItemID: "abcdef0123456789", AnswerID: AnswerID("answer-1"),
+			EnterSent: true, EntersSent: 2, LastEnterAt: &lastEnter,
+		})).To(Succeed())
+		Expect(realStore.RecordTypedLine(ctx, 8, PaneTypedLine{
+			SessionID: sessionID, Line: "old line", Bare: true,
+		})).To(Succeed())
+
+		restarted := &paneCarrier{typedLines: realStore}
+		restarted.ensureTypedRestored(ctx)
+		Expect(restarted.typed[7].storeItemID).To(Equal("abcdef0123456789"))
+		Expect(restarted.typed[7].answerID).To(Equal(AnswerID("answer-1")))
+		Expect(restarted.typed[7].enterSent).To(BeTrue())
+		Expect(restarted.typed[7].enterCount).To(Equal(2))
+		Expect(restarted.typed[7].enterAt.Time()).To(Equal(t0))
+		Expect(restarted.typed[8].line).To(Equal("old line"))
+		Expect(restarted.typed[8].storeItemID).To(BeEmpty())
+		Expect(restarted.typed[8].enterSent).To(BeFalse())
 	})
 })
