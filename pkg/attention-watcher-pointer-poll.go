@@ -52,6 +52,13 @@ func (j *attentionWatcherJob) pointerPollAnswered(item Item, sessionID string) b
 	if j.transcripts == nil || item.AnsweredAt == nil || item.AnswerID == "" {
 		return false
 	}
+	// The poll ANSWERED result may sit in the transcript of a session that
+	// continued the asker: the proof follows the `continued-in` chain.
+	if reader, ok := j.transcripts.(continuationProofReader); ok {
+		return reader.PollAnsweredAcrossContinuation(
+			sessionID, item.ItemID.String(), item.AnsweredAt.Time(),
+		)
+	}
 	reader, ok := j.transcripts.(pollAnsweredReader)
 	if !ok {
 		return false
