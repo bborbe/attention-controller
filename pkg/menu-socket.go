@@ -131,10 +131,18 @@ func parseMenuRows(lines []string, start, footer int) ([]MenuOption, int, int, b
 		if err != nil {
 			continue
 		}
+		label := strings.TrimSpace(m[4])
+		ticked := strings.TrimSpace(m[3]) != ""
+		// The live 2.1.358 single-select screen marks the chosen option with a
+		// trailing check mark ("❯ 2. TEST green ✔") instead of a checkbox.
+		if strings.HasSuffix(label, "✔") {
+			ticked = true
+			label = strings.TrimSpace(strings.TrimSuffix(label, "✔"))
+		}
 		options = append(options, MenuOption{
 			Digit:  digit,
-			Label:  strings.TrimSpace(m[4]),
-			Ticked: strings.TrimSpace(m[3]) != "",
+			Label:  label,
+			Ticked: ticked,
 		})
 		if strings.TrimSpace(m[1]) != "" {
 			cursor = len(options) - 1
@@ -386,7 +394,15 @@ func (s *vtScreen) handleRune(r rune) {
 	case '\r':
 		s.col = 0
 	case '\n':
-		s.row++
+		// A terminal scrolls when a line feed arrives on its bottom row; the TUI
+		// draws the full screen plus the status bar, so without the scroll the
+		// last rows overlap and the footer is overwritten.
+		if s.row >= s.rows-1 {
+			s.scrollUp()
+			s.row = s.rows - 1
+		} else {
+			s.row++
+		}
 		s.col = 0
 	case '\b':
 		if s.col > 0 {
@@ -404,6 +420,13 @@ func (s *vtScreen) handleRune(r rune) {
 		}
 		s.put(r)
 	}
+}
+
+// scrollUp moves every row up by one and blanks the last row, the way a
+// terminal scrolls when a line feed arrives on its bottom row.
+func (s *vtScreen) scrollUp() {
+	copy(s.grid, s.grid[1:])
+	s.grid[s.rows-1] = nil
 }
 
 func (s *vtScreen) put(ch rune) {
@@ -480,9 +503,34 @@ type menuInFlight struct {
 	// multiQuestion is the multi-question tab index whose toggles were sent, so
 	// only that tab accepts ticks from an earlier attempt.
 	multiQuestion int
+	// answeredTabs lists the question tabs this route already answered (a
+	// single-select digit or a multi-select Tab was sent), so a retry can
+	// recognise its own answers and continue from the next tab.
+	answeredTabs []int
 	// sentText is the printable text the attempts sent for this card (digits
 	// only), used to recognise and clean a stray left in the composer.
 	sentText string
+}
+
+// tabAnswered reports whether this route already answered tab idx.
+func tabAnswered(st menuInFlight, idx int) bool {
+	for _, seen := range st.answeredTabs {
+		if seen == idx {
+			return true
+		}
+	}
+	return false
+}
+
+// recordAnsweredTab remembers that this route answered tab idx, so a retry
+// recognises the tab's tick as its own answer.
+func (d *menuSocketDeliverer) recordAnsweredTab(sessionID, itemID string, idx int) {
+	d.updateInFlight(sessionID, itemID, false, func(s *menuInFlight) {
+		if tabAnswered(*s, idx) {
+			return
+		}
+		s.answeredTabs = append(s.answeredTabs, idx)
+	})
 }
 
 // inFlightState returns the recorded in-flight state for a card, when one
@@ -1434,11 +1482,46 @@ func (c *winchCapturer) Capture(
 		return MenuScreen{}, err
 	}
 	lines := VTLines(raw, rows, cols)
+	// A repaint that carries no visible text (measured live: the 6-byte clear
+	// "\x1b[H\x1b[J" the TUI sends before its redraw) is not a screen: attach
+	// again instead of returning an empty view the caller would read as closed.
+	for attempt := 1; !hasVisibleLines(lines) && attempt < menuCaptureAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return MenuScreen{}, err
+		}
+		raw, err = c.attach(ctx, socket, rows, cols-1, cols, 2*time.Second)
+		if err != nil {
+			return MenuScreen{}, err
+		}
+		lines = VTLines(raw, rows, cols)
+	}
+	if !hasVisibleLines(lines) {
+		// A blank repaint is not a closed menu: the single-question route would
+		// read Open=false as "menu closed" and report delivered. It is a retry.
+		return MenuScreen{}, errors.New(
+			ctx, "menu capture shows no visible text after "+
+				strconv.Itoa(menuCaptureAttempts)+" repaint attempts",
+		)
+	}
 	screen := ParseMenuScreen(lines)
 	if !screen.Open {
 		return MenuScreen{Open: false, Lines: lines}, nil
 	}
 	return screen, nil
+}
+
+// menuCaptureAttempts bounds how often a capture re-attaches when the repaint
+// carried no visible text.
+const menuCaptureAttempts = 3
+
+// hasVisibleLines reports whether the screen has any non-blank line.
+func hasVisibleLines(lines []string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // safeSessionFile restricts the marker file name to session-id characters.
