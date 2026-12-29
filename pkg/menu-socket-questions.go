@@ -50,11 +50,34 @@ func (d *menuSocketDeliverer) deliverQuestions(
 		return true, DeliveryRefuse,
 			"every question was skipped or left unanswered — nothing to deliver"
 	}
+	if reason := validateQuestionAnswers(questions, units); reason != "" {
+		return true, DeliveryRefuse, reason
+	}
 	screen, err := d.capturer.Capture(ctx, sessionID, socket, tty)
 	if err != nil {
 		return true, DeliveryRetry, "menu capture failed: " + err.Error()
 	}
 	return d.deliverQuestionTabs(ctx, questions, units, sessionID, socket, tty, itemID, screen)
+}
+
+// validateQuestionAnswers validates every question's answer before any key is
+// sent, so an answer that cannot be keyed on a later tab never leaves the menu
+// half-answered with the earlier tabs' keys already typed.
+func validateQuestionAnswers(questions []MenuQuestion, units []*Answer) string {
+	for i, question := range questions {
+		unit := units[i]
+		if unit == nil || unit.Kind == "" || unit.Kind == SkipAnswerKind {
+			continue
+		}
+		if unit.Kind != OptionAnswerKind {
+			return questionName(question.Tab) + " was answered with " +
+				kindOrNothing(unit.Kind) + " — only option picks are delivered on the socket route"
+		}
+		if _, reason := answerWantedLabels(question, unit); reason != "" {
+			return questionName(question.Tab) + ": " + reason
+		}
+	}
+	return ""
 }
 
 // deliverQuestionTabs walks the card's tabs: each captured screen is matched to
@@ -428,6 +451,11 @@ func reviewSubmitKey(screen MenuScreen) (string, bool) {
 
 // verifyReviewScreen checks the review screen is the card's own: it is the
 // review screen and it shows every answered question's chosen labels.
+// verifyReviewScreen checks the review screen is the card's own: the review
+// title, the review footer ("enter to confirm", never a question's footer),
+// every answered question's chosen labels on its own numbered review row — a
+// word that appears only in the title or the footer does not count — and no
+// answer row for a skipped or unanswered question.
 func verifyReviewScreen(
 	screen MenuScreen,
 	questions []MenuQuestion,
@@ -436,10 +464,20 @@ func verifyReviewScreen(
 	if !isReviewScreen(screen) {
 		return "menu is not the review screen"
 	}
-	text := normalizeMenuLabel(strings.Join(screen.Lines, "\n"))
+	if footer := strings.ToLower(screen.Footer); !strings.Contains(footer, "enter to confirm") {
+		return "menu footer " + strconv.Quote(screen.Footer) + " is not the review screen's"
+	}
+	rows := reviewAnswerRows(screen.Lines)
 	for i, question := range questions {
 		unit := units[i]
 		if unit == nil || unit.Kind != OptionAnswerKind {
+			for _, label := range question.Labels {
+				if reviewRowHasLabel(rows, label) {
+					return "review screen shows an answer for the skipped " +
+						questionName(question.Tab) + " (" + strconv.Quote(label) +
+						"); nothing submitted"
+				}
+			}
 			continue
 		}
 		labels := unit.Values
@@ -447,13 +485,39 @@ func verifyReviewScreen(
 			labels = []string{unit.Value}
 		}
 		for _, label := range labels {
-			if !containsMenuLabel(text, label) {
+			if !reviewRowHasLabel(rows, label) {
 				return "review screen does not show " + questionName(question.Tab) +
 					"'s answer " + strconv.Quote(label) + "; nothing submitted"
 			}
 		}
 	}
 	return ""
+}
+
+// reviewAnswerRowRe matches a numbered review row ("1. Tab: label" or
+// "1. [✔] label").
+var reviewAnswerRowRe = regexp.MustCompile(`^\s*\d+\.\s+(.*)$`)
+
+// reviewAnswerRows returns the text of the review screen's numbered rows.
+func reviewAnswerRows(lines []string) []string {
+	rows := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if m := reviewAnswerRowRe.FindStringSubmatch(line); m != nil {
+			rows = append(rows, normalizeMenuLabel(m[1]))
+		}
+	}
+	return rows
+}
+
+// reviewRowHasLabel reports whether one of the review's numbered rows carries
+// label as its own text.
+func reviewRowHasLabel(rows []string, label string) bool {
+	for _, row := range rows {
+		if containsMenuLabel(row, label) {
+			return true
+		}
+	}
+	return false
 }
 
 // containsMenuLabel reports whether text carries label as its own text, not

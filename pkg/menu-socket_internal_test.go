@@ -1367,6 +1367,14 @@ var multiQuestionBareReviewLines = []string{
 	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
 }
 
+var multiQuestionSkippedReviewLines = []string{
+	"  Review your answers",
+	"  1. Color: (skipped)",
+	"  2. Size: large",
+	"  ❯    Submit",
+	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+}
+
 var _ = Describe("menuSocketDeliverer multi-question", func() {
 	It("delivers every answered tab, submits the review screen once and closes the menu", func() {
 		card := socketMultiQuestionItem()
@@ -1396,7 +1404,7 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		screens := []MenuScreen{
 			ParseMenuScreen(multiQuestionColorLines),
 			ParseMenuScreen(multiQuestionSizeLines),
-			ParseMenuScreen(multiQuestionBareReviewLines),
+			ParseMenuScreen(multiQuestionSkippedReviewLines),
 			{Open: false, Lines: []string{"❯ "}},
 		}
 		sent := []string{}
@@ -1416,7 +1424,7 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		screens := []MenuScreen{
 			ParseMenuScreen(multiQuestionColorLines),
 			ParseMenuScreen(multiQuestionSizeLines),
-			ParseMenuScreen(multiQuestionBareReviewLines),
+			ParseMenuScreen(multiQuestionSkippedReviewLines),
 			{Open: false, Lines: []string{"❯ "}},
 		}
 		sent := []string{}
@@ -1850,6 +1858,131 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		)
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("menu footer is unexpected"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses an unkeyable answer on a later tab before typing on the first", func() {
+		card := socketMultiQuestionItem()
+		card.Answers[1] = QuestionAnswer{
+			Question: "Size",
+			Answer:   Answer{Kind: TextAnswerKind, Value: "huge"},
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiQuestionColorLines),
+			ParseMenuScreen(multiQuestionSizeLines),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("Size"))
+		Expect(reason).To(ContainSubstring("text"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses an option label a later tab does not offer before typing on the first", func() {
+		card := socketMultiQuestionItem()
+		card.Answers[1] = QuestionAnswer{
+			Question: "Size",
+			Answer:   Answer{Kind: OptionAnswerKind, Value: "huge"},
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiQuestionColorLines),
+			ParseMenuScreen(multiQuestionSizeLines),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("Size"))
+		Expect(reason).To(ContainSubstring("huge"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a screen with the review title but a question footer", func() {
+		card := socketMultiQuestionItem()
+		card.Questions[0].Cardinality = MultipleAnswerCardinality
+		card.Answers[0] = QuestionAnswer{
+			Question: "Color",
+			Answer:   Answer{Kind: OptionAnswerKind, Values: []string{"green"}},
+		}
+		lines := []string{
+			"  Review your answers",
+			"  Pick a color?",
+			"  ❯ 1. [ ] red",
+			"    2. [✔] green",
+			"    3. Size: large",
+			"    4. [ ] Type something else",
+			"       Submit",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(lines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("not the review screen's"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a review screen whose answer matches only a footer word", func() {
+		card := socketMultiQuestionItem()
+		card.Questions[0].Options = AnswerOptions{{Label: "cancel"}, {Label: "green"}}
+		card.Answers[0] = QuestionAnswer{
+			Question: "Color",
+			Answer:   Answer{Kind: OptionAnswerKind, Value: "cancel"},
+		}
+		lines := []string{
+			"  Review your answers",
+			"  1. Color: (not shown)",
+			"  2. Size: large",
+			"  3. Submit answers",
+			"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(lines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("review screen does not show"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a review screen that shows an answer for a skipped question", func() {
+		card := socketMultiQuestionItem()
+		card.Answers = Answers{
+			{Question: "Size", Answer: Answer{Kind: OptionAnswerKind, Value: "large"}},
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiQuestionBareReviewLines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("skipped"))
 		Expect(sent).To(BeEmpty())
 	})
 })
