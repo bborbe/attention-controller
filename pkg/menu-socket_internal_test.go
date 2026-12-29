@@ -141,6 +141,7 @@ func newSocketDeliverer(
 	return &menuSocketDeliverer{
 		writer:   sessions,
 		capturer: &fakeMenuCapturer{screens: screens},
+		matcher:  NewQuestionScreenMatcher(),
 		run: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 			return raw, nil
 		},
