@@ -183,7 +183,7 @@ func (c *paneCarrier) dtachTranscriptGuard(
 	if !bare {
 		since = dtachTranscriptSince(delivery)
 	}
-	if c.transcripts.HoldsLine(delivery.SessionID, line, since) {
+	if c.holdsLine(delivery, line, since) {
 		delivery.clearPending()
 		return DeliveryOK, "already delivered to dtach socket for session " + short + " (transcript)"
 	}
@@ -810,5 +810,5 @@ func (c *paneCarrier) dtachDelivered(
 		obs, ok := c.dtachComposer(ctx, delivery.SessionID, socket)
 		return ok && obs.State == ComposerEmpty
 	}
-	return c.transcripts.HoldsLine(delivery.SessionID, line, delivery.since())
+	return c.holdsLine(delivery, line, delivery.since())
 }
