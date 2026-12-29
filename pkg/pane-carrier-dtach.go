@@ -574,6 +574,7 @@ func (c *paneCarrier) dtachEnterGuard(
 	delivery *PaneDelivery,
 	socket string,
 	line string,
+	bare bool,
 	attempt int,
 ) (DeliveryVerdict, string) {
 	short := shortID(delivery.SessionID)
@@ -618,7 +619,11 @@ func (c *paneCarrier) dtachEnterGuard(
 	// (or another arm) can take the answer between the start of the attempt and
 	// this keystroke, and the store settles it only on a later tick. An answer
 	// that no longer waits for delivery must never be pressed into the session.
-	if !c.deliveryAnswerStillWaiting(ctx, delivery) {
+	//
+	// ⚠️ A BARE line is not an answer (a manager wake for one item, a
+	// compact-trio command, a gate record): it may name an item id, but its card
+	// has no answer waiting to be re-read, so the answer guard does not apply.
+	if !bare && !c.deliveryAnswerStillWaiting(ctx, delivery) {
 		return DeliveryRetry, "dtach session " + short +
 			" answer no longer waits for delivery — no Enter sent"
 	}
@@ -680,7 +685,7 @@ func (c *paneCarrier) dtachSubmit(
 			return DeliveryRetry, "dtach session " + short +
 				" delivery cancelled — delivery uncertain"
 		}
-		if verdict, why := c.dtachEnterGuard(ctx, delivery, socket, line, attempt); verdict != "" {
+		if verdict, why := c.dtachEnterGuard(ctx, delivery, socket, line, bare, attempt); verdict != "" {
 			return verdict, why
 		}
 		if attempt > 1 && c.dtachDelivered(ctx, delivery, socket, line, bare) {

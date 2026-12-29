@@ -990,6 +990,28 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends).To(HaveLen(1), "the second retry presses no Enter")
 	})
 
+	// Reviewer blocking finding: the answer guard is for answer deliveries only.
+	// A bare wake line (a manager wake for one item, a compact-trio command)
+	// names an item id but is not an answer — it must still be typed and Entered
+	// when the guard would refuse that card as an answer.
+	It("types a bare wake line even when the answer guard refuses its card", func() {
+		guard := &fakeAnswerGuard{waiting: false}
+		carrier.SetAnswerGuard(guard)
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		wake := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, wake, "wake line", true)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2), "the wake line and its Enter")
+	})
+
 	// SC1 safety: the card is re-read directly before the Enter, so an answer
 	// taken by the Stop-hook pointer poll, withdrawn or superseded is never
 	// pressed into the session.

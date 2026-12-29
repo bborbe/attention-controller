@@ -814,6 +814,17 @@ var _ = Describe("pane carrier", func() {
 				"the composer holds the carrier's line byte-for-byte")
 		})
 
+		// Reviewer blocking finding: a bare wake line names an item id but is not
+		// an answer — the answer guard must not refuse its Enter.
+		It("types a bare wake line even when the answer guard refuses its card", func() {
+			writer.swallowEnter = false
+			carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: false})
+			wake := &PaneDelivery{SessionID: sessionID, Pane: 7, StoreItemID: storeID}
+			verdict, reason := carrier.TypeIntoPane(ctx, wake, "wake line", true)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+		})
+
 		It("sends no keystroke after the last Enter", func() {
 			carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(writer.sent).To(HaveLen(1 + carrier.submitAttempts))

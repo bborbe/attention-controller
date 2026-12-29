@@ -395,6 +395,17 @@ func (c *paneCarrier) deliveryAnswerStillWaiting(
 	return c.answerGuard.DeliveryAnswerStillWaiting(ctx, delivery)
 }
 
+// submitAnswerStillWaiting is the answer guard's gate for one Enter: a BARE
+// line is not an answer (a manager wake for one item, a compact-trio command, a
+// gate record) even when it names an item id, so it is always allowed.
+func (c *paneCarrier) submitAnswerStillWaiting(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	bare bool,
+) bool {
+	return bare || c.deliveryAnswerStillWaiting(ctx, delivery)
+}
+
 // ttyLookupResult is one completed terminal lookup.
 type ttyLookupResult struct {
 	tty   string
@@ -1048,7 +1059,12 @@ func (c *paneCarrier) submit(
 		// attempt and this keystroke, and the store settles it only on a later
 		// tick. An answer that no longer waits for delivery must never be pressed
 		// into the session.
-		if !c.deliveryAnswerStillWaiting(ctx, delivery) {
+		//
+		// ⚠️ A BARE line is not an answer (a manager wake for one item, a
+		// compact-trio command, a gate record): it may name an item id, but its
+		// card has no answer waiting to be re-read, so the answer guard does not
+		// apply.
+		if !c.submitAnswerStillWaiting(ctx, delivery, bare) {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 				" answer no longer waits for delivery — no Enter sent"
 		}
