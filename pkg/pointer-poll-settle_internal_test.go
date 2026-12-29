@@ -13,6 +13,9 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -145,6 +148,34 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 		Expect(err).To(BeNil())
 		Expect(report.Carrier).NotTo(Equal(PointerPollCarrier))
 	})
+
+	It("keeps the typed delivery route when a confirmation poll lands after the typing", func() {
+		item := pushHeldAnswer()
+		// The transcript catches up with the typed line, as the TUI does.
+		writer.onEnter = func() {
+			transcript.holdsAny[pollSessionID] = true
+		}
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		typed, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(typed.Outcome).To(Equal(DeliveredOutcome))
+		Expect(typed.Carrier).NotTo(Equal(PointerPollCarrier))
+		typedSends := len(writer.sent)
+		Expect(typedSends).NotTo(BeZero())
+
+		// The session confirms the answer afterwards with its own poll.
+		transcript.pollAnswered[pollSessionID] = true
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(HaveLen(typedSends), "nothing is typed again")
+		after, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(after.Carrier).To(Equal(typed.Carrier),
+			"a confirmation poll after typing must not change the recorded delivery route")
+		Expect(after.Carrier).NotTo(Equal(PointerPollCarrier))
+		Expect(after.Outcome).To(Equal(DeliveredOutcome))
+	})
 })
 
 var _ = Describe("transcriptPollAnswered", func() {
@@ -158,14 +189,21 @@ var _ = Describe("transcriptPollAnswered", func() {
 		return parsed
 	}
 	toolUse := func(id string, command string, ts string) string {
+		encoded, err := json.Marshal(command)
+		Expect(err).To(BeNil())
 		return `{"type":"assistant","timestamp":"` + ts +
 			`","message":{"role":"assistant","content":[{"type":"tool_use","id":"` + id +
-			`","name":"Bash","input":{"command":"` + command + `"}}]}}`
+			`","name":"Bash","input":{"command":` + string(encoded) + `}}]}}`
 	}
 	toolResult := func(id string, text string, ts string) string {
 		return `{"type":"user","timestamp":"` + ts +
 			`","message":{"role":"user","content":[{"tool_use_id":"` + id +
 			`","type":"tool_result","content":"` + text + `","is_error":false}]}}`
+	}
+	toolResultError := func(id string, text string, ts string) string {
+		return `{"type":"user","timestamp":"` + ts +
+			`","message":{"role":"user","content":[{"tool_use_id":"` + id +
+			`","type":"tool_result","content":"` + text + `","is_error":true}]}}`
 	}
 	lines := func(parts ...string) []byte {
 		return []byte(strings.Join(parts, "\n") + "\n")
@@ -234,5 +272,203 @@ var _ = Describe("transcriptPollAnswered", func() {
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
+	})
+
+	It("matches the attention-ask.py script form a session really runs", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"python3 /Users/test/.claude/plugins/cache/claude-supervisor/supervisor/0.546.1/scripts/attention-ask.py poll "+itemID,
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes\\nANSWERED_BY: operator", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
+	})
+
+	It("matches a poll with a path to the attention-ask binary", func() {
+		raw := lines(
+			toolUse("tool-1", "~/.local/bin/attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
+	})
+
+	It("matches a poll inside a wrapper command", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"~/.claude/scripts/wait-bounded.sh 28800 'python3 /x/scripts/attention-ask.py poll "+itemID+
+					" | grep -q \"^ANSWERED\"'",
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "starting wait\\nANSWERED: option: TEST yes\\nTERMINAL: 0", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
+	})
+
+	It("matches a poll through a variable holding the script path", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"A=/x/scripts/attention-ask.py; python3 \"$A\" poll "+itemID,
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
+	})
+
+	It("does not match a poll of an id that only shares a prefix", func() {
+		raw := lines(
+			toolUse("tool-1", "attention-ask poll "+itemID+"ff", "2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
+			"the full 32-character id must follow poll")
+	})
+
+	It("does not match a command that polls several item ids", func() {
+		raw := lines(
+			toolUse("tool-1",
+				"attention-ask poll "+itemID+"; attention-ask poll "+otherID,
+				"2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "ANSWERED: option: TEST yes\\nANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
+			"a result that cannot be tied to exactly one polled id is not a receipt")
+	})
+
+	It("does not match a DECLINED or NOT_OPERATOR_ANSWERED result", func() {
+		raw := lines(
+			toolUse("tool-1", "attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1", "DECLINED: no answer\\nNOT_OPERATOR_ANSWERED: x", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
+	})
+
+	It("does not match an error result that mentions ANSWERED", func() {
+		raw := lines(
+			toolUse("tool-1", "attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
+			toolResultError("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
+	})
+
+	It("does not match a background poll whose result is only the launch line", func() {
+		raw := lines(
+			toolUse("tool-1", "attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
+			toolResult("tool-1",
+				"Command running in background with ID: b4jszf96e. Output is being written to: /tmp/x.output",
+				"2026-01-02T10:21:11.989Z"),
+		)
+
+		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
+	})
+})
+
+var _ = Describe("a polled answer settles with no pane and zero keys", func() {
+	const polledSessionID = "aaaaaaaa-1111-2222-3333-444444444444"
+
+	var (
+		ctx     context.Context
+		clock   libtime.CurrentDateTime
+		store   AttentionStore
+		writer  *fakePaneWriter
+		carrier *paneCarrier
+		job     AttentionWatcherJob
+		root    string
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		clock = libtime.NewCurrentDateTime()
+		store = NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			clock,
+			libtime.Duration(15*60*1e9),
+		)
+		// No WezTerm pane on the session's tty: only the transcript's poll
+		// result can settle this answer.
+		writer = &fakePaneWriter{
+			sessionTTY: map[string]string{polledSessionID: "/dev/ttys096"},
+			entries: map[string]SessionEntry{
+				polledSessionID: {
+					SessionID:  polledSessionID,
+					PID:        4242,
+					Entrypoint: "cli",
+					CWD:        "/tmp/ws",
+				},
+			},
+			panes:        map[int]Pane{},
+			composer:     map[int]ComposerState{},
+			composerLine: map[int]string{},
+		}
+		root = GinkgoT().TempDir()
+		reader := NewTranscriptReader(root)
+		carrier = &paneCarrier{
+			writer:             writer,
+			transcripts:        reader,
+			intents:            store,
+			submitPollInterval: 0,
+			submitWaitPolls:    3,
+			submitAttempts:     2,
+		}
+		job = NewAttentionWatcherJob(
+			store, carrier, nil, time.Hour, clock,
+			WithAttentionWatcherTranscripts(reader),
+		)
+	})
+
+	It("settles on a poll ANSWERED result in the attention-ask.py form with no pane and zero keys", func() {
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(polledSessionID),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + polledSessionID),
+			DedupKey:        "pointer-poll-no-pane",
+			InterruptClass:  "pick",
+			Payload:         "pick — 1. TEST yes · 2. TEST no",
+			AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		answered, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(answered.AnsweredAt).NotTo(BeNil())
+
+		at := answered.AnsweredAt.Time().Add(time.Second).UTC().Format(time.RFC3339Nano)
+		projectDir := filepath.Join(root, "project")
+		Expect(os.MkdirAll(projectDir, 0o750)).To(Succeed())
+		transcript := `{"type":"assistant","timestamp":"` + at +
+			`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":"python3 /x/scripts/attention-ask.py poll ` +
+			string(item.ItemID) + `"}}]}}` + "\n" +
+			`{"type":"user","timestamp":"` + at +
+			`","message":{"role":"user","content":[{"tool_use_id":"tool-1","type":"tool_result","content":"ANSWERED: option: TEST yes","is_error":false}]}}` + "\n"
+		Expect(os.WriteFile(
+			filepath.Join(projectDir, polledSessionID+".jsonl"), []byte(transcript), 0o600,
+		)).To(Succeed())
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(),
+			"the session already read the answer through attention-ask poll; nothing may be typed")
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(AnsweredState))
+		Expect(settled.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome))
+		Expect(report.Carrier).To(Equal(PointerPollCarrier))
 	})
 })

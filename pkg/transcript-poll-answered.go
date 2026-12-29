@@ -7,20 +7,21 @@ package pkg
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 )
 
 // PollAnswered reports whether the session's transcript holds an
-// `attention-ask poll <itemID>` result that starts with ANSWERED, recorded at
-// or after since — the delivery proof of the Stop-hook pointer route.
+// `attention-ask poll <itemID>` result with an ANSWERED line, recorded at or
+// after since — the delivery proof of the Stop-hook pointer route.
 //
 // ⚠️ The pointer text itself carries the item id ("Read the answer with
 // `attention-ask poll <id>`"), so an item id seen in the transcript is NOT
-// proof of a read: only a tool_result whose tool_use ran `attention-ask poll
-// <id>` and whose text starts with ANSWERED is. The result must be recorded at
-// or after the answer's answered_at, so a poll for an earlier answer
-// generation cannot settle a reopened card.
+// proof of a read: only a tool_result whose tool_use ran an attention-ask poll
+// of that id and whose text holds an ANSWERED line is. The result must be
+// recorded at or after the answer's answered_at, so a poll for an earlier
+// answer generation cannot settle a reopened card.
 func (r *transcriptReader) PollAnswered(
 	sessionID string,
 	itemID string,
@@ -69,8 +70,8 @@ func transcriptPollAnswered(raw []byte, itemID string, since time.Time) bool {
 }
 
 // transcriptPollAnsweredLine reads one transcript line: a poll tool_use is
-// remembered by its tool_use id, and a matching tool_result that starts with
-// ANSWERED and was recorded at or after since reports true.
+// remembered by its tool_use id, and a matching tool_result that holds an
+// ANSWERED line and was recorded at or after since reports true.
 func transcriptPollAnsweredLine(
 	line []byte,
 	itemID string,
@@ -103,8 +104,8 @@ func transcriptPollAnsweredLine(
 	return false
 }
 
-// transcriptPollRecordUse remembers a tool_use that ran `attention-ask poll
-// <itemID>`.
+// transcriptPollRecordUse remembers a tool_use that ran an attention-ask poll
+// of itemID.
 func transcriptPollRecordUse(
 	block transcriptJSONBlock,
 	itemID string,
@@ -117,7 +118,12 @@ func transcriptPollRecordUse(
 }
 
 // transcriptPollResultAnswered reports whether a tool_result answers one of the
-// remembered poll tool_uses with ANSWERED at or after since.
+// remembered poll tool_uses with an ANSWERED line at or after since.
+//
+// ⚠️ A result that is an error, or that holds only OPEN / DECLINED /
+// NOT_OPERATOR_ANSWERED, is not a receipt: only a line that starts with
+// `ANSWERED:` proves the session read the answer. The line may sit among
+// others — a wrapped command prints its own output around it.
 func transcriptPollResultAnswered(
 	block transcriptJSONBlock,
 	since time.Time,
@@ -130,14 +136,30 @@ func transcriptPollResultAnswered(
 	if ts.IsZero() || ts.Before(since) {
 		return false
 	}
-	return strings.HasPrefix(
-		strings.TrimSpace(transcriptToolResultText(block.Content)),
-		"ANSWERED:",
-	)
+	if block.IsError {
+		return false
+	}
+	return transcriptHoldsAnsweredLine(transcriptToolResultText(block.Content))
 }
 
-// transcriptPollCommandNames reports whether a Bash tool_use input ran
-// `attention-ask poll <itemID>`.
+// transcriptHoldsAnsweredLine reports whether text holds a line that starts
+// with `ANSWERED:`.
+func transcriptHoldsAnsweredLine(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "ANSWERED:") {
+			return true
+		}
+	}
+	return false
+}
+
+// pollItemIDPattern matches `poll <id>`: the word `poll`, whitespace, an
+// optional quote, and a full 32-character hex item id. The trailing boundary
+// rejects a longer token — a prefix of another id is not a poll of this one.
+var pollItemIDPattern = regexp.MustCompile(`\bpoll\s+["']?([0-9a-fA-F]{32})\b`)
+
+// transcriptPollCommandNames reports whether a Bash tool_use input ran an
+// attention-ask poll of itemID.
 func transcriptPollCommandNames(input json.RawMessage, itemID string) bool {
 	var payload struct {
 		Command string `json:"command"`
@@ -145,5 +167,39 @@ func transcriptPollCommandNames(input json.RawMessage, itemID string) bool {
 	if err := json.Unmarshal(input, &payload); err != nil {
 		return false
 	}
-	return strings.Contains(payload.Command, "attention-ask poll "+itemID)
+	return commandPollsItem(payload.Command, itemID)
+}
+
+// commandPollsItem reports whether command runs an attention-ask poll of
+// itemID, in the forms that occur in real transcripts: the Go binary (with or
+// without a path), the Python script (`attention-ask.py`), inside a wrapper or
+// a longer command line, or through a variable holding the script path.
+//
+// ⚠️ Strict where it counts: the command must invoke attention-ask at all, the
+// poll must name the FULL 32-character item id, and a command that polls
+// several distinct item ids cannot be tied to this one, so it counts for none.
+func commandPollsItem(command string, itemID string) bool {
+	if itemID == "" || !strings.Contains(command, "attention-ask") {
+		return false
+	}
+	ids := polledItemIDs(command)
+	if len(ids) != 1 {
+		return false
+	}
+	return ids[0] == strings.ToLower(itemID)
+}
+
+// polledItemIDs returns the distinct item ids the command polls.
+func polledItemIDs(command string) []string {
+	seen := map[string]struct{}{}
+	ids := make([]string, 0, 1)
+	for _, match := range pollItemIDPattern.FindAllStringSubmatch(command, -1) {
+		id := strings.ToLower(match[1])
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
 }
