@@ -80,7 +80,7 @@ func (p DeliveryPark) Validate(ctx context.Context) error {
 // Validate returns an error when the verdict is not one the carrier can return.
 func (v DeliveryVerdict) Validate(ctx context.Context) error {
 	switch v {
-	case DeliveryOK, DeliveryRetry, DeliveryRefuse, DeliveryNoPane, DeliveryResolved:
+	case DeliveryOK, DeliveryRetry, DeliveryRefuse, DeliveryNoPane, DeliveryResolved, DeliveryBusy:
 		return nil
 	default:
 		return errors.Wrapf(ctx, validation.Error, "unknown delivery verdict '%s'", v)

@@ -6,7 +6,9 @@ registry this service already holds — and types only the entries that **enter*
 manager's pane. This page is the contract: the ownership rule, the re-emit rule and the channel.
 
 The wake channel is the pane. A wake is one plain line typed through the pane carrier, the same
-path the delivery arm already uses — there is no feed, no stream and no second writer. The job
+path the delivery arm already uses — there is no feed, no stream and no second writer. The
+carrier admits **one delivery at a time per session**: while another delivery is typing, a wake
+types nothing and gets the verdict `busy`. The job
 now carries a second, transcript-and-registry source for the gates the store cannot carry, and
 the gated / `CLEARED` / `HELD` doctrine lives in
 [`docs/manager-gate-semantics.md`](manager-gate-semantics.md).
@@ -333,7 +335,8 @@ hourly re-emit and the repeated store drain, not the first wake.
 - **A reservation with no recorded outcome stays spent.** After a crash, or after a typed line the
   carrier cannot prove was submitted, the allowance is not refunded. The bound is "at most the cap",
   never "at least". An allowance is returned only when the carrier proves nothing was typed
-  (`no-pane`, `refuse`, `resolved`).
+  (`no-pane`, `refuse`, `resolved`, `busy`). A `busy` release keeps the line an earlier attempt could
+  not prove, so that line is still checked before anything is typed again.
 - **Raw events first, aggregates second.** Every reservation, release, delivery and uncertain send is
   one timestamped event — card, target, carrier, time, outcome, and the card's state at emission — in
   an append-only record that survives a restart. Every count is derived from it, and no aggregation
@@ -360,7 +363,9 @@ hourly re-emit and the repeated store drain, not the first wake.
 
 Every read failure emits nothing and logs — the next pass wakes normally. A manager with no pane, or
 one whose pane the carrier refuses, is logged once and **parked**; the park clears on liveness, not
-on the next pass. Two overlapping passes cannot double-type an entry: the second is skipped, and the
+on the next pass. A session another delivery is typing into is **not** parked: the batch keeps its
+place, and a gate transition is held in memory and typed on a later pass, unless the session has
+reported a newer one or the manager is gone. Two overlapping passes cannot double-type an entry: the second is skipped, and the
 next pass diffs against the set the first committed.
 
 ## The predicates this port reproduces

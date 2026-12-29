@@ -1137,6 +1137,12 @@ func (j *attentionWatcherJob) deliver(
 	}
 	verdict, reason := j.carrier.TypeIntoPane(ctx, delivery, text, false)
 	j.logDelivery(ctx, item, sessionID, verdict, reason)
+	// Another delivery holds the session: the answer stays pending as it was, and
+	// the attempt spends no budget and starts no overdue handling.
+	if verdict == DeliveryBusy {
+		j.setPendingWaiting(ctx, item, PendingReasonForVerdict(verdict, reason), reason)
+		return
+	}
 	// Zero-send conditions: an ambiguous or reused TTY, or an unreadable hold
 	// state, sends nothing and records no attempt — the decision is preserved
 	// with its named reason code.

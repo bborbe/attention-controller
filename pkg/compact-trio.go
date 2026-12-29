@@ -791,7 +791,11 @@ func (j *compactTrioJob) finishDelivered(ctx context.Context, target compactTrio
 // finishFailed runs the target's failure action and finishes it only when the
 // failure was durably recorded: a failed write keeps the target open so the
 // next tick retries the settlement.
-func (j *compactTrioJob) finishFailed(ctx context.Context, target compactTrioTarget, reason string) {
+func (j *compactTrioJob) finishFailed(
+	ctx context.Context,
+	target compactTrioTarget,
+	reason string,
+) {
 	if err := target.fail(ctx, reason); err != nil {
 		glog.Warningf(
 			"job=compact-trio action=fail_settle_error item=%s error=%v",
@@ -1166,7 +1170,7 @@ func (j *compactTrioJob) step(
 		if progress.step >= len(CompactTrioCommands) {
 			j.finishDelivered(ctx, target, pane)
 		}
-	case DeliveryRetry:
+	case DeliveryRetry, DeliveryBusy:
 		// Nothing was sent, so the position is unchanged and the ceiling applies
 		// on a later tick.
 	default:

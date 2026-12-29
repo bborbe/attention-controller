@@ -15,6 +15,7 @@ import (
 // typingTestCarrier records every line the wake pass types into a pane.
 type typingTestCarrier struct {
 	lines []string
+	busy  bool
 }
 
 func (c *typingTestCarrier) TypeIntoPane(
@@ -23,6 +24,9 @@ func (c *typingTestCarrier) TypeIntoPane(
 	text string,
 	_ bool,
 ) (DeliveryVerdict, string) {
+	if c.busy {
+		return DeliveryBusy, "busy"
+	}
 	c.lines = append(c.lines, text)
 	return DeliveryOK, ""
 }
@@ -95,6 +99,66 @@ var _ = Describe("typeGateRecords", func() {
 		Expect(sink.emissions).To(HaveLen(1))
 		Expect(sink.emissions[0].ItemID).To(Equal(itemID))
 		Expect(sink.emissions[0].ManagerSession).To(Equal("A"))
+	})
+
+	Describe("a manager session another delivery is typing into", func() {
+		const itemID = ItemID("0123456789abcdef0123456789abcdef")
+		var (
+			carrier *typingTestCarrier
+			sink    *typingTestSink
+			pass    *wakePass
+			states  ManagerGateStates
+			record  ManagerGateRecord
+		)
+
+		BeforeEach(func() {
+			carrier = &typingTestCarrier{busy: true}
+			sink = &typingTestSink{}
+			states = ManagerGateStates{{
+				SessionID: "A", Label: "A", Decision: ManagerGateGated,
+				Reason: "store:open-item", Detail: "5 minutes",
+			}}
+			record = ManagerGateRecord{
+				Kind: ManagerGateRecordNewGate, Session: "A", Label: "A", Detail: "5 minutes",
+			}
+			pass = &wakePass{
+				ctx: context.Background(),
+				job: &managerWakeJob{carrier: carrier, sink: sink, parks: map[string]string{}},
+				items: Items{{
+					ItemID: itemID, ProducerID: "A", LivenessRef: "session:A",
+				}},
+				now: libtime.NewCurrentDateTime().Now(),
+			}
+		})
+
+		It("types the transition once on a later pass that reports none", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(BeEmpty())
+			Expect(sink.emissions).To(BeEmpty())
+
+			carrier.busy = false
+			pass.typeGateRecords("mgr", states, nil)
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(HaveLen(1))
+			Expect(sink.emissions).To(HaveLen(1))
+		})
+
+		It("drops the deferred transition when the session reports a newer one", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			carrier.busy = false
+			newer := record
+			newer.Detail = "9 minutes"
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{newer})
+			Expect(carrier.lines).To(HaveLen(1))
+			Expect(carrier.lines[0]).To(HaveSuffix("9 minutes"))
+		})
+
+		It("forgets the deferred transitions of a manager that is gone", func() {
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			pass.clearParksNotLive()
+			Expect(pass.job.deferredGates).To(BeEmpty())
+		})
 	})
 })
 
