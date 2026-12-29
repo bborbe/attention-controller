@@ -194,7 +194,7 @@ func (c *paneCarrier) submitJoined(
 	if verdict, why := target.verify(); verdict != "" {
 		return verdict, why
 	}
-	if refusal := c.claimJoinedEnter(ctx, target.key, joined, deliveries); refusal != "" {
+	if refusal := c.claimJoinedEnter(ctx, target.key, joined); refusal != "" {
 		return DeliveryRetry, target.name + " composer holds joined carrier lines, " + refusal
 	}
 	if err := target.enter(); err != nil {
@@ -249,54 +249,37 @@ func (c *paneCarrier) joinedDeliveries(joined joinedLines) ([]*PaneDelivery, str
 }
 
 // claimJoinedEnter takes the one Enter for the joined text and records it as sent
-// before it is sent: on every answer's submit intent and on the typed-line record.
-// It returns why no Enter may be sent, or "" when the caller may send it.
+// on the typed-line record before it is sent. It returns why no Enter may be sent,
+// or "" when the caller may send it.
 //
 // ⚠️ The check and the mark are one step under the lock. Two session ids of one
 // continued session hold separate typing turns, so two deliveries can both have
 // seen an Enter that was not sent yet.
+//
+// ⚠️ The answers' submit intents get no mark of their own. Several writes cannot
+// be one step, and a mark left by a failed one would name an Enter that never
+// happened. Nothing needs them: the record alone decides about a joined text, and
+// a restored intent that left the composer already reads as uncertain.
 func (c *paneCarrier) claimJoinedEnter(
 	ctx context.Context,
 	key int,
 	joined joinedLines,
-	deliveries []*PaneDelivery,
 ) string {
-	const (
-		unrecorded = "the Enter could not be recorded — no Enter sent"
-		// Not "no Enter sent": the other delivery sent it, and these lines may
-		// have landed with it.
-		taken = "another delivery took their one Enter — waiting for the transcript"
-	)
-	if !c.joinedEnterFree(key, joined) {
-		return taken
-	}
-	for _, delivery := range deliveries {
-		if delivery.StoreItemID == "" {
-			continue
-		}
-		if err := c.recordSubmitIntentEnter(ctx, delivery, delivery.PendingLine); err != nil {
-			return unrecorded
-		}
-	}
 	c.typedMu.Lock()
 	defer c.typedMu.Unlock()
 	typed := c.typed[key]
 	if !typed.holdsUnentered(joined) {
-		return taken
+		// Not "no Enter sent": the other delivery sent it, and these lines may
+		// have landed with it.
+		return "another delivery took their one Enter — waiting for the transcript"
 	}
 	typed.joinEntered = true
 	if err := c.storeTyped(ctx, key, typed); err != nil {
 		glog.V(2).Infof("carrier=record-joined-enter key=%d error=%v", key, err)
-		return unrecorded
+		return "the Enter could not be recorded — no Enter sent"
 	}
 	c.typed[key] = typed
 	return ""
-}
-
-func (c *paneCarrier) joinedEnterFree(key int, joined joinedLines) bool {
-	c.typedMu.Lock()
-	defer c.typedMu.Unlock()
-	return c.typed[key].holdsUnentered(joined)
 }
 
 // holdsUnentered reports whether the record still names every part of the joined

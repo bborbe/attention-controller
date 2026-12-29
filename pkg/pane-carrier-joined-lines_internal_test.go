@@ -325,6 +325,44 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		Expect(box.enters).To(Equal(1))
 	})
 
+	// The typed-line record alone carries the one Enter. A second mark per answer
+	// could be written for some answers and not for others.
+	DescribeTable("marks no single answer as having got an Enter", func(recordErr error, enters int) {
+		useRoute(true)
+		intents := &fakeSubmitIntents{}
+		carrier.intents = intents
+		join(typed(answerA, cardA), typed(gateLine, ""), typed(answerB, cardB))
+		store.err = recordErr
+		sendGate()
+		Expect(box.enters).To(Equal(enters))
+		Expect(intents.enters).To(BeEmpty())
+	},
+		Entry("when the Enter is sent", nil, 1),
+		Entry("when the Enter could not be recorded", errors.New("banana"), 0),
+	)
+
+	It("never types an answer again whose joined text left the composer without proof", func() {
+		useRoute(true)
+		box.swallowEnter = true
+		join(typed(answerA, cardA), typed(gateLine, ""))
+		Expect(sendGate()).To(Equal(DeliveryRetry))
+		Expect(box.enters).To(Equal(1))
+		// The text is gone, the transcript does not show it, and a restart left
+		// only the intent, which carries no Enter mark.
+		box.text = ""
+		carrier = newCarrier()
+		carrier.intents = &fakeSubmitIntents{
+			intent: &SubmitIntent{Line: answerA, Offset: 100, HasOffset: true},
+		}
+		verdict, reason := carrier.TypeIntoPane(
+			ctx, &PaneDelivery{SessionID: sessionID, StoreItemID: cardA}, "allow", false,
+		)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(isUncertainDelivery(reason)).To(BeTrue())
+		Expect(box.read()).To(BeEmpty())
+		Expect(box.enters).To(Equal(1))
+	})
+
 	It("stays blocked when the record holds only the last line", func() {
 		useRoute(true)
 		store.lines = map[int]PaneTypedLine{
