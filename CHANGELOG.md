@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.8
 
 - fix: **a live manager's own gate is dropped for every manager except its spawner, whatever tier the stored target names.** `keeps()` (`pkg/manager-wake-job.go`) dropped a live peer manager's own gate only at the goal tier: the spawner branch is gated on `GoalTargetPrefix`, so once the escalation job climbed the stored target to `topic:`/`fleet`, `ownsTier` handed the card to the tier manager — a manager woken for another manager's own gate (measured 2026-12-29 on the live wake log: session `b5c2c9fe`, a goal manager whose spawner is the topic manager `5603b79f`, was emitted to the Fleet Manager `84e40109` on a `fleet` target). `keepsAtTier` now applies the `peer-manager-own`/`peer-manager` rule at every tier: a session that is itself a live manager is kept only by its own live same-vault spawner (`manager == spawner`) and dropped for every other manager; a live manager with no spawner is dropped for all (hop 3b); a dead or cross-vault spawner keeps the tier routing. Tests: `pkg/manager-wake-job_test.go` (`TestPeerManagerOwnGateDroppedAtEveryTier`: the spawner keeps it at the fleet tier and the Fleet Manager does not; a worker's fleet-target card still reaches the Fleet Manager; a spawnerless live manager's fleet-target card reaches nobody). Change set: `pkg/manager-wake-job.go`, `pkg/manager-wake-job_test.go`, `CHANGELOG.md`. Task: 7760e7e6-605e-4002-8c5f-d6a4a599c46c
 
