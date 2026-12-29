@@ -172,8 +172,12 @@ func dtachDialogScreen() string {
 // guard.
 type fakeAnswerGuard struct {
 	waiting bool
-	calls   int
-	last    *PaneDelivery
+	// requireTie mirrors production's answer-identity check: a delivery with no
+	// AnswerID must carry an AnswerStamp to be tied to the card, else it fails
+	// closed.
+	requireTie bool
+	calls      int
+	last       *PaneDelivery
 }
 
 func (f *fakeAnswerGuard) DeliveryAnswerStillWaiting(
@@ -183,6 +187,9 @@ func (f *fakeAnswerGuard) DeliveryAnswerStillWaiting(
 	f.calls++
 	f.last = d
 	if d == nil || d.StoreItemID == "" {
+		return false
+	}
+	if f.requireTie && d.AnswerID == "" && d.AnswerStamp == "" {
 		return false
 	}
 	return f.waiting
@@ -984,6 +991,38 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
 		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// A pre-change answer carries an empty AnswerID even when its typed record
+	// names the card; the line's answered-at stamp must reach the guard so the
+	// delivery is tied to the card instead of failing closed forever.
+	It("submits a stranded pre-change answer tied by its answered-at stamp", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		oldLine := "Operator answer, via attention board: allow [" + storeID +
+			" @ 2026-12-28T21:00:00Z]"
+		carrier.rememberTyped(ctx, dtachTypedKey(sessionID), typedLine{
+			sessionID: sessionID, line: oldLine, at: 50, hasAt: true,
+			storeItemID: storeID, answerID: "",
+		})
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true, requireTie: true})
+		delivery.AnswerID = AnswerID("answer-1")
+		writer.screens = []string{dtachContinuationScreen(oldLine)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				if len(writer.screens) > 0 && strings.Contains(writer.screens[0], oldLine) {
+					transcript.holdsAny[sessionID] = true
+				}
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends[0].text).To(Equal("\r"), "the stranded line is submitted first")
 	})
 
 	// A legacy stranded answer line (typed record written before the card id
