@@ -303,7 +303,13 @@ func (r *transcriptReader) holdsLineInSegment(
 }
 
 // holdsLineAtFrom is holdsLineAt with a time floor: a record whose timestamp is
-// missing or earlier than floor never counts. floor zero means no floor.
+// earlier than floor never counts. A record with NO timestamp still counts — it
+// quotes the exact delivered line (item id and answer stamp), and rejecting it
+// would hide an already-landed mid-turn delivery recorded as an
+// api-request-blob and re-type the answer. floor zero means no floor.
+//
+// ⚠️ The narrow tail is tried first; the wide tail is the fallback, so a
+// continued transcript is not read 16 MiB deep on every retry tick.
 func (r *transcriptReader) holdsLineAtFrom(path string, line string, floor time.Time) bool {
 	want := strings.TrimSpace(line)
 	if want == "" {
@@ -313,11 +319,21 @@ func (r *transcriptReader) holdsLineAtFrom(path string, line string, floor time.
 	if readWindow == nil {
 		readWindow = readTranscriptWindow
 	}
+	raw, ok := readWindow(path, nil)
+	if ok && transcriptWindowQuotesFrom(raw, want, floor) {
+		return true
+	}
 	zero := int64(0)
-	raw, ok := readWindow(path, &zero)
+	raw, ok = readWindow(path, &zero)
 	if !ok {
 		return false
 	}
+	return transcriptWindowQuotesFrom(raw, want, floor)
+}
+
+// transcriptWindowQuotesFrom scans one transcript window for a record that
+// quotes want and is not timestamped before floor.
+func transcriptWindowQuotesFrom(raw []byte, want string, floor time.Time) bool {
 	for _, chunk := range bytes.Split(raw, []byte("\n")) {
 		if transcriptRecordQuotesFrom(string(chunk), want, floor) {
 			return true
@@ -326,15 +342,21 @@ func (r *transcriptReader) holdsLineAtFrom(path string, line string, floor time.
 	return false
 }
 
-// transcriptRecordQuotesFrom is transcriptRecordQuotes with a time floor.
+// transcriptRecordQuotesFrom is transcriptRecordQuotes with a time floor: a
+// record with a timestamp earlier than floor is excluded; a record with no
+// timestamp counts (see holdsLineAtFrom).
 func transcriptRecordQuotesFrom(chunk string, want string, floor time.Time) bool {
-	if !floor.IsZero() {
-		ts, ok := transcriptRecordTimestamp(chunk)
-		if !ok || ts.Before(floor) {
-			return false
-		}
+	if !transcriptRecordQuotes(chunk, want) {
+		return false
 	}
-	return transcriptRecordQuotes(chunk, want)
+	if floor.IsZero() {
+		return true
+	}
+	ts, ok := transcriptRecordTimestamp(chunk)
+	if !ok {
+		return true
+	}
+	return !ts.Before(floor)
 }
 
 // transcriptRecordTimestamp reads a record's own timestamp (`timestamp`, or

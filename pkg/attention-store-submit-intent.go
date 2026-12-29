@@ -39,6 +39,47 @@ func (a *attentionStore) RecordSubmitIntent(
 	return nil
 }
 
+// RecordSubmitIntentEnter marks the durable intent as having sent an Enter for
+// its line, keeping that apart from the intent's own existence (the line was
+// typed). It creates the intent when none is recorded yet (a stranded line
+// discovered after a restart).
+func (a *attentionStore) RecordSubmitIntentEnter(
+	ctx context.Context,
+	itemID ItemID,
+	line string,
+	offset int64,
+	hasOffset bool,
+) error {
+	now := a.currentDateTimeGetter.Now()
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		intent, err := a.submitIntents.Get(ctx, tx, itemID.String())
+		if err != nil {
+			// ⚠️ Return the raw error: the outer Wrap names the operation, and
+			// wrapping inside the closure too would double-wrap it.
+			if !isNotFound(err) {
+				return err
+			}
+			intent = &SubmitIntent{
+				Line:       line,
+				Offset:     offset,
+				HasOffset:  hasOffset,
+				RecordedAt: now,
+			}
+		}
+		if intent.Line == "" {
+			intent.Line = line
+		}
+		intent.EnterSent = true
+		intent.EntersSent++
+		intent.LastEnterAt = &now
+		return a.submitIntents.Add(ctx, tx, itemID.String(), *intent)
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "record submit intent enter failed")
+	}
+	return nil
+}
+
 // SubmitIntent reads the recorded intent, or nil when none is recorded.
 func (a *attentionStore) SubmitIntent(
 	ctx context.Context,

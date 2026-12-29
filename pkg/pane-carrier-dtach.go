@@ -491,6 +491,7 @@ func (c *paneCarrier) dtachSend(
 	}
 	c.rememberTyped(ctx, dtachTypedKey(delivery.SessionID), typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
 	})
 	dd := c.dtachDelivery()
 	if dd == nil {
