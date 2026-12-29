@@ -99,6 +99,74 @@ var multiQuestionSkippedReviewLines = []string{
 	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
 }
 
+// liveMultiQuestionColourLines is the Claude Code 2.1.358 screen for the
+// first tab of a two-question menu: the strip carries no checkbox or arrow
+// glyphs — "Ask" labels the dialog, the tabs are space-separated and the
+// active tab is only reverse video.
+var liveMultiQuestionColourLines = []string{
+	"  Ask  Run2A   Run2B   Submit",
+	"",
+	"  TEST run 2 — pick a colour?",
+	"  ❯ 1. TEST red",
+	"       probe option",
+	"    2. TEST green",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var liveMultiQuestionSizeLines = []string{
+	"  Ask  Run2A   Run2B   Submit",
+	"",
+	"  TEST run 2 — pick a size?",
+	"  ❯ 1. TEST small",
+	"       probe option",
+	"    2. TEST large",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var liveMultiQuestionReviewLines = []string{
+	"  Review your answers",
+	"  1. Run2A: TEST green",
+	"  2. Run2B: TEST large",
+	"  3. Submit answers",
+	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+}
+
+// socketLiveMultiQuestionItem builds an answered live-shape two-question card.
+func socketLiveMultiQuestionItem() Item {
+	card := Item{
+		ItemID:          "item-1",
+		ProducerID:      "sid-1",
+		ProvenanceClass: HookProvenanceClass,
+		LivenessRef:     LivenessRef("session:sid-1"),
+		Payload:         Payload("TEST run 2 — pick a colour?\nTEST run 2 — pick a size?"),
+		AnswerMechanism: MessageAnswerMechanism,
+		AskTool:         AskUserQuestionTool,
+		Questions: Questions{
+			{
+				Tab:     "Run2A",
+				Payload: "TEST run 2 — pick a colour?",
+				Options: AnswerOptions{{Label: "TEST red"}, {Label: "TEST green"}},
+			},
+			{
+				Tab:     "Run2B",
+				Payload: "TEST run 2 — pick a size?",
+				Options: AnswerOptions{{Label: "TEST small"}, {Label: "TEST large"}},
+			},
+		},
+	}
+	card.Answers = Answers{
+		{Question: "Run2A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST green"}},
+		{Question: "Run2B", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST large"}},
+	}
+	return card
+}
+
 var _ = Describe("menuSocketDeliverer multi-question", func() {
 	It("delivers every answered tab, submits the review screen once and closes the menu", func() {
 		card := socketMultiQuestionItem()
@@ -897,6 +965,90 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 			context.Background(), card, menuQuestionsOf(card),
 		)
 		Expect(second).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("parses the live 2.1.358 tab strip without glyphs", func() {
+		screen := ParseMenuScreen(liveMultiQuestionColourLines)
+		Expect(screen.Open).To(BeTrue())
+		Expect(screen.TabStrip).To(Equal("Ask  Run2A   Run2B   Submit"))
+		Expect(screen.Question).To(Equal("TEST run 2 — pick a colour?"))
+		Expect(screen.Options).To(HaveLen(3))
+	})
+
+	It("delivers a live 2.1.358 menu whose strip carries Ask and Submit tabs", func() {
+		card := socketLiveMultiQuestionItem()
+		screens := []MenuScreen{
+			ParseMenuScreen(liveMultiQuestionColourLines),
+			ParseMenuScreen(liveMultiQuestionSizeLines),
+			ParseMenuScreen(liveMultiQuestionReviewLines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"2", "2", "3"}))
+	})
+
+	It("refuses a live strip whose tabs are not the card's tabs", func() {
+		card := socketLiveMultiQuestionItem()
+		card.Questions[1].Tab = "Run2C"
+		screens := []MenuScreen{ParseMenuScreen(liveMultiQuestionColourLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, _ := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("retries when a capture returns a repaint with no menu and no prompt", func() {
+		card := socketLiveMultiQuestionItem()
+		blank := ParseMenuScreen(VTLines([]byte("\x1b[39A"), 40, 99))
+		screens := []MenuScreen{
+			blank,
+			ParseMenuScreen(liveMultiQuestionColourLines),
+			ParseMenuScreen(liveMultiQuestionSizeLines),
+			ParseMenuScreen(liveMultiQuestionReviewLines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, first, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(first).To(Equal(DeliveryRetry), reason)
+		Expect(sent).To(BeEmpty())
+
+		sent = sent[:0]
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(second).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"2", "2", "3"}))
+	})
+
+	It("refuses a closed menu that shows the prompt and no menu", func() {
+		card := socketLiveMultiQuestionItem()
+		screens := []MenuScreen{
+			ParseMenuScreen([]string{"❯ ", "  done"}),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("shows no open menu"))
 		Expect(sent).To(BeEmpty())
 	})
 })

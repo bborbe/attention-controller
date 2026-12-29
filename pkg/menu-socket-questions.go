@@ -310,6 +310,10 @@ func (d *menuSocketDeliverer) submitReviewScreen(
 		return true, DeliveryRetry, "submitted the review screen in dtach session " +
 			shortID(sessionID) + ", but the menu is still open"
 	}
+	if !hasPromptLine(final.Lines) {
+		return true, DeliveryRetry,
+			"menu capture after submit shows no menu and no prompt — retrying"
+	}
 	if composer := ComposerText(final.Lines); composer != "" {
 		if key == "\r" {
 			return true, DeliveryRefuse, "menu closed after submit; prompt holds " +
@@ -335,6 +339,10 @@ func (d *menuSocketDeliverer) confirmReviewClosed(
 	if final.Open || d.matcher.IsReviewScreen(final) {
 		return true, DeliveryRetry, "review submit already sent for this card; menu still open"
 	}
+	if !hasPromptLine(final.Lines) {
+		return true, DeliveryRetry,
+			"menu capture after submit shows no menu and no prompt — retrying"
+	}
 	if composer := ComposerText(final.Lines); composer != "" {
 		return true, DeliveryRefuse, d.refuseStray(
 			ctx, sessionID, socket, tty, final, st.sentText, itemID,
@@ -354,6 +362,13 @@ func (d *menuSocketDeliverer) multiClosedOutcome(
 	itemID string,
 	answered []string,
 ) (bool, DeliveryVerdict, string) {
+	// ⚠️ A capture with neither a menu nor the input prompt is a partial repaint
+	// (measured live: a 6-byte repaint of the 2.1.358 screen), not a closed
+	// menu: retry so the job's bounded cycles decide, never settle failed on it.
+	if !hasPromptLine(screen.Lines) {
+		return true, DeliveryRetry,
+			"menu capture shows no menu and no prompt — retrying"
+	}
 	st, hasInFlight := d.inFlightState(sessionID, itemID)
 	composer := ComposerText(screen.Lines)
 	if hasInFlight && st.sentSubmit && composer == "" {
