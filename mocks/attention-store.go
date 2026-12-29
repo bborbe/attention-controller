@@ -949,6 +949,21 @@ type AttentionStore struct {
 	recordSubmitIntentReturnsOnCall map[int]struct {
 		result1 error
 	}
+	RecordSubmitIntentEnterStub        func(context.Context, pkg.ItemID, string, int64, bool) error
+	recordSubmitIntentEnterMutex       sync.RWMutex
+	recordSubmitIntentEnterArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 int64
+		arg5 bool
+	}
+	recordSubmitIntentEnterReturns struct {
+		result1 error
+	}
+	recordSubmitIntentEnterReturnsOnCall map[int]struct {
+		result1 error
+	}
 	RecordTypedLineStub        func(context.Context, int, pkg.PaneTypedLine) error
 	recordTypedLineMutex       sync.RWMutex
 	recordTypedLineArgsForCall []struct {
@@ -5429,6 +5444,71 @@ func (fake *AttentionStore) RecordSubmitIntentReturnsOnCall(i int, result1 error
 		})
 	}
 	fake.recordSubmitIntentReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) RecordSubmitIntentEnter(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 int64, arg5 bool) error {
+	fake.recordSubmitIntentEnterMutex.Lock()
+	ret, specificReturn := fake.recordSubmitIntentEnterReturnsOnCall[len(fake.recordSubmitIntentEnterArgsForCall)]
+	fake.recordSubmitIntentEnterArgsForCall = append(fake.recordSubmitIntentEnterArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 int64
+		arg5 bool
+	}{arg1, arg2, arg3, arg4, arg5})
+	stub := fake.RecordSubmitIntentEnterStub
+	fakeReturns := fake.recordSubmitIntentEnterReturns
+	fake.recordInvocation("RecordSubmitIntentEnter", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.recordSubmitIntentEnterMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) RecordSubmitIntentEnterCallCount() int {
+	fake.recordSubmitIntentEnterMutex.RLock()
+	defer fake.recordSubmitIntentEnterMutex.RUnlock()
+	return len(fake.recordSubmitIntentEnterArgsForCall)
+}
+
+func (fake *AttentionStore) RecordSubmitIntentEnterCalls(stub func(context.Context, pkg.ItemID, string, int64, bool) error) {
+	fake.recordSubmitIntentEnterMutex.Lock()
+	defer fake.recordSubmitIntentEnterMutex.Unlock()
+	fake.RecordSubmitIntentEnterStub = stub
+}
+
+func (fake *AttentionStore) RecordSubmitIntentEnterArgsForCall(i int) (context.Context, pkg.ItemID, string, int64, bool) {
+	fake.recordSubmitIntentEnterMutex.RLock()
+	defer fake.recordSubmitIntentEnterMutex.RUnlock()
+	argsForCall := fake.recordSubmitIntentEnterArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+}
+
+func (fake *AttentionStore) RecordSubmitIntentEnterReturns(result1 error) {
+	fake.recordSubmitIntentEnterMutex.Lock()
+	defer fake.recordSubmitIntentEnterMutex.Unlock()
+	fake.RecordSubmitIntentEnterStub = nil
+	fake.recordSubmitIntentEnterReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) RecordSubmitIntentEnterReturnsOnCall(i int, result1 error) {
+	fake.recordSubmitIntentEnterMutex.Lock()
+	defer fake.recordSubmitIntentEnterMutex.Unlock()
+	fake.RecordSubmitIntentEnterStub = nil
+	if fake.recordSubmitIntentEnterReturnsOnCall == nil {
+		fake.recordSubmitIntentEnterReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.recordSubmitIntentEnterReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }
