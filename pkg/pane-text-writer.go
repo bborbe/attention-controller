@@ -183,6 +183,9 @@ func NewWrapperPaneTextWriter(client *PaneClient) PaneTextWriter {
 
 type wrapperPaneTextWriter struct {
 	client *PaneClient
+	// sessionsDirOverride replaces the registry directory in specs; empty uses
+	// the home registry.
+	sessionsDirOverride string
 	// psTimeout bounds one `ps` tty lookup; zero means paneTextTimeout. A
 	// field so a spec can shorten it without waiting two seconds per attempt.
 	psTimeout time.Duration
@@ -903,6 +906,9 @@ func (w *wrapperPaneTextWriter) SessionPane(
 // construct the writer without touching the real registry when it only exercises
 // the pane half.
 func (w *wrapperPaneTextWriter) sessionsDir() string {
+	if w.sessionsDirOverride != "" {
+		return w.sessionsDirOverride
+	}
 	return defaultSessionRegistryDir()
 }
 
@@ -918,6 +924,67 @@ type sessionProcessRecord struct {
 	// ProcStart is the session process's start time in UTC (`Wed Dec 23
 	// 23:50:08 2026`); a pid whose start time differs names another process.
 	ProcStart string `json:"procStart"`
+	// ParkedJobID names the background job this interactive session was parked
+	// on when it continued under a new session id (`parkedJobId` in the
+	// registry). Empty for a session that is not parked.
+	ParkedJobID string `json:"parkedJobId"`
+}
+
+// ParkedSessionState is what one parked-session lookup proved.
+type ParkedSessionState string
+
+const (
+	// ParkedSessionFound means exactly one parked record names the job and its
+	// process is alive and matches the record.
+	ParkedSessionFound ParkedSessionState = "found"
+	// ParkedSessionNotFound means the registry proves no usable parked record:
+	// none, several, a dead pid or a start-time mismatch.
+	ParkedSessionNotFound ParkedSessionState = "not-found"
+	// ParkedSessionLookupFailed means the registry or the process read could
+	// not be read: retry, never refuse on a failed read.
+	ParkedSessionLookupFailed ParkedSessionState = "lookup-failed"
+)
+
+// ParkedSessionLookup is an optional PaneTextWriter interface: the interactive
+// session parked on a background job id, when the registry proves it.
+type ParkedSessionLookup interface {
+	ParkedSessionFor(ctx context.Context, jobID string) (SessionEntry, ParkedSessionState)
+}
+
+// ParkedSessionFor returns the session whose registry record has parkedJobId
+// == jobID, when exactly one record names it and that record's process is
+// alive and is the one the record describes (pid and start time). A stale
+// record, a dead or reused pid, or several records naming the job answer
+// not-found: a stale parkedJobId must never send an answer into another
+// conversation. An unreadable registry or process list answers lookup-failed.
+func (w *wrapperPaneTextWriter) ParkedSessionFor(
+	ctx context.Context,
+	jobID string,
+) (SessionEntry, ParkedSessionState) {
+	records, ok := w.sessionRegistry().listParked(ctx, w.sessionsDir(), jobID)
+	if !ok {
+		return SessionEntry{}, ParkedSessionLookupFailed
+	}
+	if len(records) != 1 {
+		return SessionEntry{}, ParkedSessionNotFound
+	}
+	record := records[0]
+	if record.SessionID == "" || record.PID <= 0 || !processAlive(record.PID) {
+		return SessionEntry{}, ParkedSessionNotFound
+	}
+	row, err := w.readDtachProc(ctx, record.PID)
+	if err != nil {
+		return SessionEntry{}, ParkedSessionLookupFailed
+	}
+	if !dtachStartMatches(record.ProcStart, row.Started) {
+		return SessionEntry{}, ParkedSessionNotFound
+	}
+	return SessionEntry{
+		SessionID:  record.SessionID,
+		PID:        record.PID,
+		Entrypoint: record.Entrypoint,
+		CWD:        record.CWD,
+	}, ParkedSessionFound
 }
 
 // sessionRegistryCache caches the session registry directory's parsed files
@@ -1051,6 +1118,58 @@ func (c *sessionRegistryCache) lookup(
 	}
 	c.pruneAbsentFiles(entries)
 	return c.findRecord(ctx, sessionsDir, sessionID, entries)
+}
+
+// listParked returns the registry records whose parkedJobId is jobID: the
+// interactive sessions parked when they continued into that background job.
+// ok is false when the scan could not complete (an unreadable directory, or
+// the context was cancelled mid-scan): the caller retries rather than reading
+// a partial scan as "not parked".
+func (c *sessionRegistryCache) listParked(
+	ctx context.Context,
+	sessionsDir string,
+	jobID string,
+) ([]sessionProcessRecord, bool) {
+	if sessionsDir == "" || jobID == "" {
+		return nil, true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dir != sessionsDir {
+		c.dir = sessionsDir
+		c.files = map[string]sessionRegistryFileEntry{}
+		c.ttys = map[string]sessionTTYCacheEntry{}
+		c.sessionFiles = map[string]string{}
+	}
+	entries, err := os.ReadDir(sessionsDir)
+	if err != nil {
+		return nil, false
+	}
+	c.pruneAbsentFiles(entries)
+	var out []sessionProcessRecord
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		default:
+		}
+		cached, entryErr := c.fileRecord(ctx, sessionsDir, entry)
+		if entryErr != nil {
+			// ⚠️ An entry that cannot be read or parsed may be the parked
+			// record: a failed read is a lookup failure, never "not parked".
+			return nil, false
+		}
+		if !cached.valid {
+			continue
+		}
+		if cached.record.ParkedJobID == jobID {
+			out = append(out, cached.record)
+		}
+	}
+	return out, true
 }
 
 // lookupIndexed serves a lookup for a session the index already maps to its
