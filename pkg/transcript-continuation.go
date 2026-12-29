@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strings"
+	"time"
+)
+
+// This file holds the continued-session follow for the delivery proof.
+//
+// A Claude Code session that continues under a new session id writes one
+// `continued-in` record to the OLD transcript and keeps the conversation in the
+// NEW session's transcript:
+//
+//	{"type":"continued-in","timestamp":"…","sessionId":"<old>",
+//	 "continuedInSessionId":"<new>"}
+//
+// Measured 2026-12-29: session a2fcfcc8 continued in d39f1b97 at 11:24:24Z;
+// two board answers typed into pane 12 at 11:26:14Z and 11:26:19Z landed in
+// d39f1b97's transcript while the carrier's proof read a2fcfcc8's frozen one
+// and reported "changed before Enter 2 (composer is empty) — delivery
+// uncertain". The proof therefore follows the chain.
+
+const (
+	// transcriptContinuationMaxSteps caps how many `continued-in` hops are
+	// followed. A chain longer than this is treated as unclear.
+	transcriptContinuationMaxSteps = 8
+	// transcriptContinuationTailBytes is the tail read to find a session's
+	// `continued-in` record. The record is appended when the session continues
+	// and the old transcript stops growing, so it sits at the end of the file.
+	transcriptContinuationTailBytes = 64 * 1024
+)
+
+// transcriptSegment is one session transcript in an asker's continuation chain.
+type transcriptSegment struct {
+	SessionID string
+	Path      string
+	// ContinuationAt is the timestamp of the `continued-in` record that
+	// continued the previous segment into this one; zero for the asker itself.
+	ContinuationAt time.Time
+}
+
+// transcriptChain is the asker's session plus every session that continued it.
+type transcriptChain struct {
+	Segments []transcriptSegment
+	// Clear is false when the chain could not be followed unambiguously — a
+	// loop, several possible successors, a successor with no readable
+	// transcript, or the step cap reached. Proof treats an unclear chain
+	// conservatively (the known segments still count).
+	Clear bool
+}
+
+// continuationProofReader is the optional transcript read the delivery proof
+// uses. It is separate from TranscriptReader so callers outside the delivery
+// proof (question-ended, the compact trio, the notice cutoff) keep the
+// unchanged single-transcript behaviour, and so test fakes that do not
+// implement it fall back to HoldsLine/PollAnswered.
+type continuationProofReader interface {
+	// HoldsLineAcrossContinuation reports whether the proof holds line in the
+	// asker's transcript or any session that continued it. The byte mark
+	// (`since`) belongs to the asker's own transcript; a continued transcript is
+	// scanned from its time floor: the continuation time for a continued
+	// transcript, and never before notBefore (the answer time).
+	HoldsLineAcrossContinuation(
+		sessionID string,
+		line string,
+		since *int64,
+		notBefore time.Time,
+	) bool
+
+	// PollAnsweredAcrossContinuation reports whether the transcript of the asker
+	// or a session that continued it holds a poll ANSWERED result for itemID
+	// recorded at or after since (and, in a continued transcript, at or after
+	// its continuation time).
+	PollAnsweredAcrossContinuation(sessionID string, itemID string, since time.Time) bool
+}
+
+// holdsLineAcrossContinuation is the delivery proof's transcript read: it uses
+// the continuation-aware reader when the reader implements it and falls back to
+// HoldsLine for a reader that does not (test fakes).
+func holdsLineAcrossContinuation(
+	reader TranscriptReader,
+	sessionID string,
+	line string,
+	since *int64,
+	notBefore time.Time,
+) bool {
+	if r, ok := reader.(continuationProofReader); ok {
+		return r.HoldsLineAcrossContinuation(sessionID, line, since, notBefore)
+	}
+	return reader.HoldsLine(sessionID, line, since)
+}
+
+// continuationChain resolves the asker's session and every session that
+// continued it.
+func (r *transcriptReader) continuationChain(sessionID string) transcriptChain {
+	first := r.Path(sessionID)
+	if first == "" {
+		return transcriptChain{
+			Clear:    true,
+			Segments: []transcriptSegment{{SessionID: sessionID}},
+		}
+	}
+	chain := transcriptChain{
+		Clear:    true,
+		Segments: []transcriptSegment{{SessionID: sessionID, Path: first}},
+	}
+	seen := map[string]bool{sessionID: true}
+	current := first
+	for step := 0; step < transcriptContinuationMaxSteps; step++ {
+		nextID, at, ok, unclear := r.continuedInFrom(current)
+		if unclear {
+			chain.Clear = false
+			return chain
+		}
+		if !ok {
+			return chain
+		}
+		if seen[nextID] {
+			chain.Clear = false
+			return chain
+		}
+		nextPath := r.Path(nextID)
+		if nextPath == "" {
+			chain.Clear = false
+			return chain
+		}
+		seen[nextID] = true
+		chain.Segments = append(chain.Segments, transcriptSegment{
+			SessionID:      nextID,
+			Path:           nextPath,
+			ContinuationAt: at,
+		})
+		current = nextPath
+	}
+	// The step cap was reached: the chain may continue further, so it is not
+	// proven clear.
+	chain.Clear = false
+	return chain
+}
+
+// continuedInFrom reads the tail of one transcript and returns the session that
+// continued it, the continuation time, whether a continuation was found, and
+// whether the chain is unclear (several distinct successors, a continuation
+// record with no readable timestamp, or an unreadable transcript).
+func (r *transcriptReader) continuedInFrom(path string) (string, time.Time, bool, bool) {
+	tail, ok := readTranscriptTail(path, transcriptContinuationTailBytes)
+	if !ok {
+		return "", time.Time{}, false, true
+	}
+	return parseContinuedIn(tail)
+}
+
+// readTranscriptTail reads up to maxBytes from the end of path. ok is false
+// when the file cannot be read.
+func readTranscriptTail(path string, maxBytes int64) ([]byte, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false
+	}
+	size := info.Size()
+	start := size - maxBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, 0); err != nil {
+		return nil, false
+	}
+	buf := make([]byte, size-start)
+	n, err := file.Read(buf)
+	if err != nil && n == 0 {
+		return nil, false
+	}
+	lines := bytes.Split(buf[:n], []byte("\n"))
+	if start > 0 && len(lines) > 0 {
+		lines = lines[1:] // the first line of a mid-file read is partial
+	}
+	return bytes.Join(lines, []byte("\n")), true
+}
+
+// parseContinuedIn returns the session a transcript tail's `continued-in`
+// records name. Several distinct successors or a record with no readable
+// timestamp make the chain unclear.
+func parseContinuedIn(tail []byte) (string, time.Time, bool, bool) {
+	var (
+		nextID string
+		at     time.Time
+		seen   = map[string]bool{}
+	)
+	for _, raw := range bytes.Split(tail, []byte("\n")) {
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 || !bytes.Contains(raw, []byte("continued-in")) {
+			continue
+		}
+		id, ts, ok, unclear := parseContinuedInRecord(raw)
+		if unclear {
+			return "", time.Time{}, false, true
+		}
+		if !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if nextID != "" && nextID != id {
+			return "", time.Time{}, false, true
+		}
+		nextID = id
+		at = ts
+	}
+	if nextID == "" {
+		return "", time.Time{}, false, false
+	}
+	return nextID, at, true, false
+}
+
+// parseContinuedInRecord decodes one transcript line as a `continued-in`
+// record. ok is false for a line that is not one; unclear is true for a record
+// with no readable timestamp (its copied history cannot be bounded).
+func parseContinuedInRecord(raw []byte) (string, time.Time, bool, bool) {
+	var record struct {
+		Type                 string `json:"type"`
+		Timestamp            string `json:"timestamp"`
+		ContinuedInSessionID string `json:"continuedInSessionId"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil || record.Type != "continued-in" {
+		return "", time.Time{}, false, false
+	}
+	id := strings.TrimSpace(record.ContinuedInSessionID)
+	if id == "" {
+		return "", time.Time{}, false, false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, record.Timestamp)
+	if err != nil {
+		return "", time.Time{}, false, true
+	}
+	return id, ts, true, false
+}
+
+// HoldsLineAcrossContinuation implements continuationProofReader.
+func (r *transcriptReader) HoldsLineAcrossContinuation(
+	sessionID string,
+	line string,
+	since *int64,
+	notBefore time.Time,
+) bool {
+	chain := r.continuationChain(sessionID)
+	for i, seg := range chain.Segments {
+		if r.holdsLineInSegment(seg, i, line, since, notBefore) {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsLineInSegment checks one transcript segment. The byte mark belongs to the
+// asker's own transcript; a continued transcript is read from its time floor
+// (the continuation time, and never before notBefore).
+func (r *transcriptReader) holdsLineInSegment(
+	seg transcriptSegment,
+	index int,
+	line string,
+	since *int64,
+	notBefore time.Time,
+) bool {
+	if seg.Path == "" {
+		return false
+	}
+	if index == 0 && since != nil {
+		// The asker's own transcript: the byte mark (positive, or zero for the
+		// wide tail) applies exactly as before.
+		return r.holdsLineAt(seg.Path, line, since)
+	}
+	floor := notBefore
+	if !seg.ContinuationAt.IsZero() && seg.ContinuationAt.After(floor) {
+		floor = seg.ContinuationAt
+	}
+	return r.holdsLineAtFrom(seg.Path, line, floor)
+}
+
+// holdsLineAtFrom is holdsLineAt with a time floor: a record whose timestamp is
+// missing or earlier than floor never counts. floor zero means no floor.
+func (r *transcriptReader) holdsLineAtFrom(path string, line string, floor time.Time) bool {
+	want := strings.TrimSpace(line)
+	if want == "" {
+		return false
+	}
+	readWindow := r.readWindow
+	if readWindow == nil {
+		readWindow = readTranscriptWindow
+	}
+	zero := int64(0)
+	raw, ok := readWindow(path, &zero)
+	if !ok {
+		return false
+	}
+	for _, chunk := range bytes.Split(raw, []byte("\n")) {
+		if transcriptRecordQuotesFrom(string(chunk), want, floor) {
+			return true
+		}
+	}
+	return false
+}
+
+// transcriptRecordQuotesFrom is transcriptRecordQuotes with a time floor.
+func transcriptRecordQuotesFrom(chunk string, want string, floor time.Time) bool {
+	if !floor.IsZero() {
+		ts, ok := transcriptRecordTimestamp(chunk)
+		if !ok || ts.Before(floor) {
+			return false
+		}
+	}
+	return transcriptRecordQuotes(chunk, want)
+}
+
+// transcriptRecordTimestamp reads a record's own timestamp (`timestamp`, or
+// `written_at` for the records that carry that field).
+func transcriptRecordTimestamp(chunk string) (time.Time, bool) {
+	chunk = strings.TrimSpace(chunk)
+	if chunk == "" {
+		return time.Time{}, false
+	}
+	var record struct {
+		Timestamp string `json:"timestamp"`
+		WrittenAt string `json:"written_at"`
+	}
+	if err := json.Unmarshal([]byte(chunk), &record); err != nil {
+		return time.Time{}, false
+	}
+	raw := record.Timestamp
+	if raw == "" {
+		raw = record.WrittenAt
+	}
+	if raw == "" {
+		return time.Time{}, false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts, true
+}
+
+// PollAnsweredAcrossContinuation implements continuationProofReader.
+func (r *transcriptReader) PollAnsweredAcrossContinuation(
+	sessionID string,
+	itemID string,
+	since time.Time,
+) bool {
+	if itemID == "" {
+		return false
+	}
+	chain := r.continuationChain(sessionID)
+	for i, seg := range chain.Segments {
+		if seg.Path == "" {
+			continue
+		}
+		floor := since
+		if i > 0 && seg.ContinuationAt.After(floor) {
+			floor = seg.ContinuationAt
+		}
+		if r.pollAnsweredAt(seg.Path, itemID, floor) {
+			return true
+		}
+	}
+	return false
+}
