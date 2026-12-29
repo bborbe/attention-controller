@@ -112,6 +112,17 @@ type fakeLocator struct {
 	dtachFallbackSocket string
 	dtachFallbackFound  bool
 	dtachFallbackFailed bool
+	// typingBusy models another delivery holding the session's typing turn.
+	typingBusy bool
+	// released counts how often a taken turn was given back.
+	released int
+}
+
+func (l *fakeLocator) AcquireTyping(_ string) (func(), bool) {
+	if l.typingBusy {
+		return nil, false
+	}
+	return func() { l.released++ }, true
 }
 
 func (l *fakeLocator) DtachFallbackSocket(
@@ -191,6 +202,28 @@ var _ = Describe("menu answer job", func() {
 		_, itemID, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(itemID).To(Equal(pkg.ItemID("item-1")))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+	})
+
+	It("spends no retry while another delivery holds the session", func() {
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		writer.texts = []string{"pick one\nEnter to select", "working\n"}
+		locator.typingBusy = true
+		// More cycles than the card's whole allowance of two.
+		for i := 0; i < 5; i++ {
+			Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		}
+		Expect(writer.sent).To(BeEmpty())
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
+
+		locator.typingBusy = false
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(writer.sent).To(Equal([]string{"1"}))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+		Expect(locator.released).To(Equal(1))
 	})
 
 	It("picks the option when the footer is drawn in lower case", func() {

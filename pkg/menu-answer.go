@@ -700,6 +700,30 @@ func (j *menuAnswerJob) deliver(
 	if !ok {
 		return
 	}
+	// ⚠️ Taken before the pane is resolved and held for the whole key sequence,
+	// so no line can be typed between two keys. A busy session is not a retry:
+	// counting it would let another delivery use up the card's allowance.
+	release, ok := j.locator.AcquireTyping(sessionID)
+	if !ok {
+		glog.V(2).Infof(
+			"job=attention-watcher action=menu item=%s verdict=%s", item.ItemID, DeliveryBusy,
+		)
+		return
+	}
+	defer release()
+	j.answerMenu(ctx, item, questions, keys, progress, sessionID)
+}
+
+// answerMenu resolves the session's pane and answers the menu there. The caller
+// holds the session's typing turn.
+func (j *menuAnswerJob) answerMenu(
+	ctx context.Context,
+	item Item,
+	questions []MenuQuestion,
+	keys []string,
+	progress *menuProgress,
+	sessionID string,
+) {
 	// Pane 0 makes the locator resolve the pane from the session's own tty,
 	// which is the correct path for a card whose recorded pane was never ours.
 	delivery := &PaneDelivery{

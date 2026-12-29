@@ -137,6 +137,30 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
 	})
 
+	It("records no attempt while another delivery types into the session", func() {
+		answered := answerReview()
+		carrier.verdict = pkg.DeliveryBusy
+		carrier.reason = "another delivery is typing into session 5537e816 — no keystroke sent"
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(held.State).To(Equal(pkg.OpenState))
+		Expect(held.AnsweredAt).NotTo(BeNil())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report).To(Or(BeNil(), HaveField("Status", pkg.NeverAttemptedStatus)))
+
+		clock.SetNow(libtime.DateTime(
+			answered.AnsweredAt.Time().Add(pkg.AttentionDeliveryRetryBackoff + time.Second),
+		))
+		carrier.verdict = pkg.DeliveryOK
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(pkg.AnsweredState))
+	})
+
 	It("delivers once the composer clears, and only then reads answered (SC2 Waited)", func() {
 		answered := answerReview()
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
