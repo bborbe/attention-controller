@@ -1532,6 +1532,36 @@ func (p *wakePass) keeps(manager string, item Item) bool {
 			return manager == spawner
 		}
 	}
+	return p.keepsAtTier(manager, sessionID, target)
+}
+
+// keepsAtTier applies the non-goal-tier keep-set: a live manager's own gate is
+// dropped for every manager except its own live spawner in the same vault,
+// whatever tier the target names; every other session routes by the stored
+// target.
+//
+// ⚠️ Why here and not only in the goal-tier spawner branch above: once the
+// escalation job climbs the stored target to `topic:`/`fleet`, that branch no
+// longer runs and `ownsTier` would hand the card to the tier manager — a
+// manager woken for another manager's own gate. Measured 2026-12-29 on the live
+// wake log: session b5c2c9fe (a goal manager, spawner 5603b79f) was emitted to
+// the Fleet Manager on a `fleet` target. The gate-owner-filter's hop 3b
+// (`peer-manager-own`) and its spawner path (`peer-manager`) both dropped this
+// class; the one manager that keeps it is the session's own spawner (the
+// filter's `own-worker` arm, above every hop). A live manager with no spawner
+// is nobody else's to wake; a dead or cross-vault spawner keeps the tier
+// routing.
+func (p *wakePass) keepsAtTier(manager string, sessionID string, target Target) bool {
+	if p.isLiveManager(sessionID) {
+		spawner := p.owners[sessionID].SpawnerSessionID
+		if spawner == "" || spawner == sessionID {
+			return false
+		}
+		if p.isLiveManager(spawner) &&
+			sameVaultDir(p.owners[sessionID].Cwd, p.owners[spawner].Cwd) {
+			return manager == spawner
+		}
+	}
 	return p.ownsTier(manager, target)
 }
 

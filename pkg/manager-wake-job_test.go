@@ -518,6 +518,83 @@ var _ = Describe("manager wake job", func() {
 	})
 
 	It(
+		"TestPeerManagerOwnGateDroppedAtEveryTier — a live manager's own gate is dropped for every manager but its spawner, whatever the target names",
+		func() {
+			// Measured 2026-12-29: session b5c2c9fe (a goal manager, spawner
+			// 5603b79f) was emitted to the Fleet Manager on a `fleet` target,
+			// because the goal-tier spawner branch no longer runs once escalation
+			// climbs the target and `ownsTier` hands the card to the tier manager.
+			// A live manager's own gate must drop for every manager but its own
+			// live spawner, whatever tier the target names.
+			live["mgr-topic"] = true
+			live["mgr-goal"] = true
+			live["fleet-1"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-topic", "manager", ""),
+				ledgerRow("mgr-goal", "manager", "mgr-topic"),
+				ledgerRow("fleet-1", "manager", ""),
+			}, nil)
+			scope := &stubGoalScope{subjects: map[string]stubSubject{
+				"mgr-topic": {topic: "Some Topic", ok: true},
+				"mgr-goal":  {goal: "Goal mgr-goal", ok: true},
+				"fleet-1":   {goal: "Goal fleet-1", ok: true},
+			}}
+			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
+				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
+			}}
+			item := wakeItem("item-1", "mgr-goal")
+			item.Target = pkg.FleetTarget
+			store.ReadReturns(pkg.Items{item}, nil)
+
+			// The Fleet Manager owns the `fleet` tier, but the gate is a live
+			// manager's own and its spawner is the topic manager: the spawner
+			// keeps it, the Fleet Manager does not.
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(scope),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-topic"))
+
+			// Positive control: the same `fleet` target with a WORKER's session
+			// still routes to the Fleet Manager — the drop is the live-manager
+			// session, not the climbed target.
+			carrier = newWakeRecordingCarrier()
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-topic", "manager", ""),
+				ledgerRow("mgr-goal", "manager", "mgr-topic"),
+				ledgerRow("fleet-1", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-topic"),
+			}, nil)
+			workerItem := wakeItem("item-2", "w-1")
+			workerItem.Target = pkg.FleetTarget
+			store.ReadReturns(pkg.Items{workerItem}, nil)
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(scope),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.sessions()).To(ConsistOf("fleet-1"))
+
+			// Positive control: a live manager with NO spawner is dropped at the
+			// fleet tier too (hop 3b) — the Fleet Manager is not woken for it.
+			carrier = newWakeRecordingCarrier()
+			live["mgr-solo"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-topic", "manager", ""),
+				ledgerRow("fleet-1", "manager", ""),
+				ledgerRow("mgr-solo", "manager", ""),
+			}, nil)
+			soloItem := wakeItem("item-3", "mgr-solo")
+			soloItem.Target = pkg.FleetTarget
+			store.ReadReturns(pkg.Items{soloItem}, nil)
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(scope),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.sessions()).To(BeEmpty())
+		},
+	)
+
+	It(
 		"TestRoleHumanNeverWakes — the operator's own workspace is not a manager's to route",
 		func() {
 			live["mgr-1"] = true
