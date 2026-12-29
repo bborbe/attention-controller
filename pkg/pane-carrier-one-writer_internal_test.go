@@ -25,6 +25,10 @@ type sharedComposer struct {
 	// can hold two writers at the point where they collide.
 	beforeText func()
 	afterText  func()
+	// enters counts every Enter written, whether it submitted anything or not.
+	enters int
+	// swallowEnter models a TUI that drops an Enter.
+	swallowEnter bool
 }
 
 func (s *sharedComposer) write(text string) {
@@ -42,7 +46,8 @@ func (s *sharedComposer) write(text string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.text == "" {
+	s.enters++
+	if s.text == "" || s.swallowEnter {
 		return
 	}
 	s.turns = append(s.turns, s.text)
@@ -119,6 +124,14 @@ func (t *sharedTranscript) HoldsLine(sessionID, line string, _ *int64) bool {
 		}
 	}
 	return false
+}
+
+// HoldsLineAcrossContinuation keeps the shared transcript's own proof on the
+// continuation path: the embedded fake would otherwise answer from its maps.
+func (t *sharedTranscript) HoldsLineAcrossContinuation(
+	sessionID, line string, since *int64, _ string, _ time.Time,
+) bool {
+	return t.HoldsLine(sessionID, line, since)
 }
 
 // meet returns a hook that holds the first caller until a second caller arrives,

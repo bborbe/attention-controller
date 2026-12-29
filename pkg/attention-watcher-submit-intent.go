@@ -317,6 +317,12 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 			// intent, so it does not retype).
 			return false
 		}
+		if reader, ok := j.carrier.(JoinedComposerReader); ok &&
+			reader.ComposerHoldsJoinedLine(ctx, delivery, obs, intent.Line) {
+			// The line sits in the composer joined with other carrier lines: the
+			// carrier submits all of it with one Enter.
+			return false
+		}
 		return j.recordSubmitIntentUnproven(
 			ctx, item, sessionID, report, "the composer holds text this delivery did not type",
 		)

@@ -210,6 +210,14 @@ func (f *wideTailTranscript) HoldsLine(sessionID, line string, since *int64) boo
 	return f.fakeTranscriptReader.HoldsLine(sessionID, line, since)
 }
 
+// HoldsLineAcrossContinuation keeps the wide-tail script on the continuation
+// path: the embedded fake would otherwise answer from its maps.
+func (f *wideTailTranscript) HoldsLineAcrossContinuation(
+	sessionID, line string, since *int64, _ string, _ time.Time,
+) bool {
+	return f.HoldsLine(sessionID, line, since)
+}
+
 var _ = Describe("pane carrier dtach socket route", func() {
 	const (
 		sessionID = "11111111-2222-3333-4444-555555555555"

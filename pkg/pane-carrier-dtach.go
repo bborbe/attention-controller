@@ -155,6 +155,11 @@ func (c *paneCarrier) typeIntoDtach(
 	); verdict != "" {
 		return verdict, why
 	}
+	if obs, verdict, why = c.dtachRecoverJoined(
+		ctx, key, delivery, socket, line, obs,
+	); verdict != "" {
+		return verdict, why
+	}
 	if verdict, why = c.dtachSubmitOwnLine(
 		ctx, key, delivery, socket, line, bare, obs,
 	); verdict != "" {
@@ -255,8 +260,11 @@ func (c *paneCarrier) dtachSubmitOwnLine(
 	}
 	delivery.PendingLine = line
 	if !delivery.HasPendingAt {
+		mark := c.transcriptMark(delivery.SessionID)
 		delivery.PendingAt = 0
 		delivery.HasPendingAt = true
+		delivery.PendingAtSessionID = mark.SessionID
+		delivery.PendingAtTime = c.currentTime()
 	}
 	verdict, why := c.dtachSubmit(ctx, delivery, socket, line, bare)
 	if verdict != DeliveryOK {
@@ -313,6 +321,11 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 			" composer empty; transcript still behind — waiting"
 	}
 	if c.markMoved(delivery) {
+		// Past the bound: the session continued after the typed line and the
+		// continued transcript does not show it. Drop the per-pane record so the
+		// next answer goes through; the marker stays, so this line is never typed
+		// again.
+		c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
 		return DeliveryRetry, "dtach session " + short +
 			" the session continued after the typed line and the continued transcript " +
 			"does not show it — delivery uncertain"
@@ -521,7 +534,7 @@ func (c *paneCarrier) dtachSend(
 	}
 	c.rememberTyped(ctx, dtachTypedKey(delivery.SessionID), typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
-		atSessionID: mark.SessionID,
+		atSessionID: mark.SessionID, atTime: c.currentTime(),
 		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
 	})
 	dd := c.dtachDelivery()
@@ -633,7 +646,7 @@ func (c *paneCarrier) dtachEnterGuard(
 	// has no answer waiting to be re-read, so the answer guard does not apply.
 	if !bare && !c.deliveryAnswerStillWaiting(ctx, delivery) {
 		return DeliveryRetry, "dtach session " + short +
-			" answer no longer waits for delivery — no Enter sent"
+			" answer no longer waits for delivery — " + guardRefusalSuffix(delivery)
 	}
 	return "", ""
 }
@@ -665,7 +678,7 @@ func (c *paneCarrier) dtachBeforeEnter(
 	}
 	if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
 		return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
-			" submit intent could not be recorded — no Enter sent"
+			" submit intent could not be recorded — " + unrecordedEnterSuffix(delivery)
 	}
 	delivery.PendingEnterSent = true
 	delivery.PendingEnterCount++
@@ -778,6 +791,7 @@ func (c *paneCarrier) dtachSubmitStranded(
 		PendingAt:          typed.at,
 		HasPendingAt:       typed.hasAt,
 		PendingAtSessionID: typed.atSessionID,
+		PendingAtTime:      typed.atTime,
 		PendingEnterSent:   typed.enterSent,
 		PendingEnterCount:  typed.enterCount,
 		PendingEnterAt:     typed.enterAt.Time(),

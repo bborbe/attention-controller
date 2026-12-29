@@ -384,6 +384,37 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			"after the resend the recorded outcome: %q", report.Outcome)
 	})
 
+	It("lets the carrier submit a composer that joins the persisted line with a gate line", func() {
+		const gateLine = "attention gate: cccccccccccccccc (worker): 5 minutes"
+		item, line := pushAnsweredAndSeedIntent()
+		for _, typed := range []typedLine{
+			{line: line, storeItemID: string(item.ItemID)},
+			{line: gateLine, bare: true},
+		} {
+			typed.sessionID = intentReconcileSessionID
+			typed.hasAt = true
+			carrier.rememberTyped(ctx, 7, typed)
+		}
+		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = line + gateLine
+		advancePastSubmitIntentBound()
+		enters := 0
+		writer.onEnter = func() {
+			enters++
+			transcript.holds[intentReconcileSessionID] = true
+		}
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(enters).To(Equal(1))
+		for _, send := range writer.sent {
+			Expect(send.text).To(Equal("\r"), "nothing is typed, only Enter is sent")
+		}
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome), "recorded outcome: %q", report.Outcome)
+	})
+
 	It("sends only Enter when the composer already holds the persisted line", func() {
 		item, line := pushAnsweredAndSeedIntent()
 		writer.composer[7] = ComposerBusy

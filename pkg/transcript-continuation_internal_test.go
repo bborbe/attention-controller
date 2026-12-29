@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -264,7 +265,31 @@ var _ = Describe("transcript continuation proof", func() {
 	})
 
 	Describe("transcriptBehind with a continued session", func() {
-		It("keeps an old-file mark behind, so the answer is never typed again", func() {
+		It("keeps an old-file mark behind inside the bound and past it uncertain, never typed again", func() {
+			writeTranscript(root, asker, continuationLine(t0, asker, cont))
+			writeTranscript(root, cont, timedUserLine(t0.Add(time.Minute), "output"))
+			_, carrier := carrierForContinuation(GinkgoT(), root, asker, 7)
+			now := t0.Add(time.Minute)
+			carrier.now = func() time.Time { return now }
+
+			delivery := &PaneDelivery{
+				SessionID:          asker,
+				PendingAt:          10,
+				HasPendingAt:       true,
+				PendingAtSessionID: asker,
+				PendingAtTime:      t0,
+			}
+			Expect(carrier.transcriptBehind(delivery)).To(BeTrue(),
+				"a mark from the old file counts as behind while the continued transcript flushes")
+			Expect(carrier.markMoved(delivery)).To(BeTrue())
+
+			now = t0.Add(AttentionDeliveryBound + time.Second)
+			Expect(carrier.transcriptBehind(delivery)).To(BeFalse(),
+				"past the bound the answer is uncertain, never waiting without end")
+			Expect(carrier.markMoved(delivery)).To(BeTrue())
+		})
+
+		It("treats an old record without a time as past the bound at once", func() {
 			writeTranscript(root, asker, continuationLine(t0, asker, cont))
 			writeTranscript(root, cont, timedUserLine(t0.Add(time.Minute), "output"))
 			_, carrier := carrierForContinuation(GinkgoT(), root, asker, 7)
@@ -275,8 +300,8 @@ var _ = Describe("transcript continuation proof", func() {
 				HasPendingAt:       true,
 				PendingAtSessionID: asker,
 			}
-			Expect(carrier.transcriptBehind(delivery)).To(BeTrue(),
-				"a mark from the old file counts as behind while the continued transcript flushes")
+			Expect(carrier.transcriptBehind(delivery)).To(BeFalse())
+			Expect(carrier.markMoved(delivery)).To(BeTrue())
 		})
 
 		It("compares a mark from the continued file with that file", func() {
@@ -388,6 +413,269 @@ var _ = Describe("transcript continuation proof", func() {
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("delivery uncertain"))
 			Expect(writer.sent).To(BeEmpty())
+		})
+	})
+
+	Describe("a continued session after a restart (typed-line record routes)", func() {
+		const (
+			pane   = 7
+			socket = "/tmp/cc-detach-501/cc-100.sock"
+		)
+		var (
+			ctx        context.Context
+			now        time.Time
+			recordAt   time.Time
+			store      *fakePaneTypedLineStore
+			transcript *fakeTranscriptReader
+		)
+		lineOld := "attention gate: aaaaaaaaaaaaaaaa (worker): 5 minutes"
+		lineNew := "attention gate: bbbbbbbbbbbbbbbb (worker): 5 minutes"
+		lineNext := "attention gate: cccccccccccccccc (worker): 5 minutes"
+
+		BeforeEach(func() {
+			ctx = context.Background()
+			now = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+			recordAt = now
+			store = &fakePaneTypedLineStore{}
+			transcript = &fakeTranscriptReader{
+				offsets:       map[string]int64{asker: 100},
+				holds:         map[string]bool{},
+				holdsAny:      map[string]bool{},
+				markSessionID: map[string]string{asker: cont},
+			}
+		})
+
+		typedRecord := func(line string) PaneTypedLine {
+			at := libtime.DateTime(recordAt)
+			return PaneTypedLine{
+				SessionID: asker, Line: line, Bare: true, At: 10, HasAt: true,
+				AtSessionID: asker, AtTime: &at,
+			}
+		}
+		paneWriter := func(composerLine string) *fakePaneWriter {
+			return &fakePaneWriter{
+				sessionTTY: map[string]string{asker: "/dev/ttys004"},
+				entries: map[string]SessionEntry{
+					asker: {SessionID: asker, PID: 4242, Entrypoint: "cli"},
+				},
+				panes:        map[int]Pane{pane: {PaneID: pane, TTYName: "/dev/ttys004"}},
+				composer:     map[int]ComposerState{pane: ComposerBusy},
+				composerLine: map[int]string{pane: composerLine},
+			}
+		}
+		dtachWriter := func(composerLine string) *fakeDtachWriter {
+			base := &fakePaneWriter{
+				sessionTTY: map[string]string{asker: "/dev/ttys004"},
+				entries: map[string]SessionEntry{
+					asker: {SessionID: asker, PID: 4242, Entrypoint: "cli"},
+				},
+				panes:        map[int]Pane{},
+				composer:     map[int]ComposerState{},
+				composerLine: map[int]string{},
+				sessionPanes: map[string]SessionPaneResult{
+					asker: {Found: false, Reason: "no-pane"},
+				},
+			}
+			w := &fakeDtachWriter{
+				fakePaneWriter: base,
+				sockets:        map[string]string{asker: socket},
+				statuses:       map[string]string{asker: "idle"},
+				terminals:      map[string]string{socket: "none"},
+				screens:        []string{dtachScreen(composerLine)},
+				screenOK:       true,
+			}
+			w.onSend = func(text string) {
+				if text == "\r" {
+					w.screens = []string{dtachScreen("")}
+					return
+				}
+				w.screens = []string{dtachScreen(text)}
+			}
+			return w
+		}
+		newCarrier := func(writer PaneTextWriter) *paneCarrier {
+			return &paneCarrier{
+				writer: writer, transcripts: transcript, typedLines: store,
+				submitPollInterval: 0, submitWaitPolls: 2, submitAttempts: 2,
+				now: func() time.Time { return now },
+			}
+		}
+
+		It("round-trips the mark time and session through the persisted record", func() {
+			typed := typedLineOf(typedRecord(lineOld))
+			Expect(typed.atTime).To(Equal(recordAt))
+			Expect(typed.atSessionID).To(Equal(asker))
+			Expect(typed.record().AtTime).NotTo(BeNil())
+			Expect(typed.record().AtTime.Time()).To(Equal(recordAt))
+			Expect(typed.record().AtSessionID).To(Equal(asker))
+		})
+
+		It("pane route: a visible stranded line whose session continued is finished with one Enter, never retyped, and the next answer is delivered", func() {
+			writer := paneWriter(lineOld)
+			store.lines = map[int]PaneTypedLine{pane: typedRecord(lineOld)}
+			carrier := newCarrier(writer)
+
+			verdict, reason := carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNew, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sent).To(HaveLen(3))
+			Expect(writer.sent[0].text).To(Equal("\r"),
+				"the stranded line is submitted with one Enter, never retyped")
+			Expect(writer.sent[1].text).To(Equal(lineNew))
+
+			verdict, reason = carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNext, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sent).To(HaveLen(5))
+			Expect(writer.sent[3].text).To(Equal(lineNext))
+		})
+
+		It("pane route: a short draft of the stranded line is completed, then submitted with one Enter, and the next answer is delivered", func() {
+			short := lineOld[:len(lineOld)-4]
+			writer := paneWriter(short)
+			writer.appendOnSend = true
+			store.lines = map[int]PaneTypedLine{pane: typedRecord(lineOld)}
+			carrier := newCarrier(writer)
+
+			verdict, reason := carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNew, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sent).To(HaveLen(4))
+			Expect(writer.sent[0].text).To(Equal(lineOld[len(short):]),
+				"only the missing rest is typed")
+			Expect(writer.sent[1].text).To(Equal("\r"))
+			Expect(writer.sent[2].text).To(Equal(lineNew))
+		})
+
+		It("dtach route: a visible stranded line whose session continued is finished with one Enter, never retyped, and the next answer is delivered", func() {
+			writer := dtachWriter(lineOld)
+			store.lines = map[int]PaneTypedLine{dtachTypedKey(asker): typedRecord(lineOld)}
+			carrier := newCarrier(writer)
+
+			verdict, reason := carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker}, lineNew, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sends).To(HaveLen(3))
+			Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: "\r"}),
+				"the stranded line is submitted with one Enter, never retyped")
+			Expect(writer.sends[1]).To(Equal(dtachSent{socket: socket, text: lineNew}))
+
+			verdict, reason = carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker}, lineNext, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sends).To(HaveLen(5))
+			Expect(writer.sends[3]).To(Equal(dtachSent{socket: socket, text: lineNext}))
+		})
+
+		It("joined-lines route: visible joined lines whose session continued get their one Enter, never retyped, and the next answer is delivered", func() {
+			writer := paneWriter(lineOld + lineNew)
+			record := typedRecord(lineNew)
+			record.Earlier = []PaneTypedLine{typedRecord(lineOld)}
+			store.lines = map[int]PaneTypedLine{pane: record}
+			carrier := newCarrier(writer)
+
+			verdict, reason := carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNext, true,
+			)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("got the one Enter for joined carrier lines"))
+			Expect(writer.sent).To(HaveLen(1))
+			Expect(writer.sent[0].text).To(Equal("\r"),
+				"one Enter for the joined lines, never retyped")
+
+			verdict, reason = carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNext, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sent).To(HaveLen(3))
+			Expect(writer.sent[1].text).To(Equal(lineNext))
+		})
+
+		It("pane route: a box empty with a mark from the old file waits inside the bound, is uncertain past it with the record cleared, and the next answer is delivered", func() {
+			writer := paneWriter("")
+			writer.composer[pane] = ComposerEmpty
+			store.lines = map[int]PaneTypedLine{pane: typedRecord(lineOld)}
+			carrier := newCarrier(writer)
+			delivery := &PaneDelivery{
+				SessionID: asker, Pane: pane, PendingLine: lineOld,
+				PendingAt: 10, HasPendingAt: true,
+				PendingAtSessionID: asker, PendingAtTime: recordAt,
+			}
+
+			now = recordAt.Add(time.Second)
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, lineOld, true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("transcript still behind — waiting"))
+			Expect(writer.sent).To(BeEmpty(), "nothing typed")
+
+			now = recordAt.Add(AttentionDeliveryBound + time.Second)
+			verdict, reason = carrier.TypeIntoPane(ctx, delivery, lineOld, true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sent).To(BeEmpty(), "nothing typed")
+			Expect(store.lines).NotTo(HaveKey(pane), "the record is cleared")
+
+			verdict, reason = carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNext, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sent).To(HaveLen(2))
+			Expect(writer.sent[0].text).To(Equal(lineNext))
+		})
+
+		It("dtach route: a box empty with a mark from the old file waits inside the bound, is uncertain past it with the record cleared, and the next answer is delivered", func() {
+			writer := dtachWriter("")
+			store.lines = map[int]PaneTypedLine{dtachTypedKey(asker): typedRecord(lineOld)}
+			carrier := newCarrier(writer)
+			delivery := &PaneDelivery{
+				SessionID: asker, PendingLine: lineOld,
+				PendingAt: 10, HasPendingAt: true,
+				PendingAtSessionID: asker, PendingAtTime: recordAt,
+			}
+
+			now = recordAt.Add(time.Second)
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, lineOld, true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("transcript still behind — waiting"))
+			Expect(writer.sends).To(BeEmpty(), "nothing written")
+
+			now = recordAt.Add(AttentionDeliveryBound + time.Second)
+			verdict, reason = carrier.TypeIntoPane(ctx, delivery, lineOld, true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sends).To(BeEmpty(), "nothing written")
+			Expect(store.lines).NotTo(HaveKey(dtachTypedKey(asker)), "the record is cleared")
+
+			verdict, reason = carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: asker}, lineNext, true)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sends).To(HaveLen(2))
+			Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: lineNext}))
+		})
+
+		It("an old record without a time is past the bound at once — uncertain, nothing typed, next answer delivered", func() {
+			writer := paneWriter("")
+			writer.composer[pane] = ComposerEmpty
+			carrier := newCarrier(writer)
+			delivery := &PaneDelivery{
+				SessionID: asker, Pane: pane, PendingLine: lineOld,
+				PendingAt: 10, HasPendingAt: true, PendingAtSessionID: asker,
+			}
+
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, lineOld, true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sent).To(BeEmpty())
+
+			verdict, reason = carrier.TypeIntoPane(
+				ctx, &PaneDelivery{SessionID: asker, Pane: pane}, lineNext, true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK), "reason: %s", reason)
+			Expect(writer.sent[0].text).To(Equal(lineNext))
 		})
 	})
 
