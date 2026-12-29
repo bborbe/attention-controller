@@ -134,6 +134,7 @@ func (c *paneCarrier) typeIntoDtach(
 	line := c.renderLine(delivery, text, bare)
 	short := shortID(delivery.SessionID)
 	key := dtachTypedKey(delivery.SessionID)
+	c.restoreTypedMarker(delivery, key, line)
 	if verdict, why := c.dtachTranscriptGuard(delivery, line, bare, short); verdict != "" {
 		return verdict, why
 	}
@@ -152,6 +153,11 @@ func (c *paneCarrier) typeIntoDtach(
 	var why string
 	if obs, verdict, why = c.dtachRecoverStranded(
 		ctx, key, delivery.SessionID, socket, line, obs,
+	); verdict != "" {
+		return verdict, why
+	}
+	if obs, verdict, why = c.dtachRecoverJoined(
+		ctx, key, delivery, socket, line, obs,
 	); verdict != "" {
 		return verdict, why
 	}
@@ -507,15 +513,14 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingEnterProven = false
 	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
 	// no intent loses the evidence of whether Enter was sent if the process dies.
-	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+	if err := c.recordBeforeTyping(ctx, dtachTypedKey(delivery.SessionID), typedLine{
+		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
+	}); err != nil {
 		delivery.clearPending()
 		return DeliveryRetry, "dtach session " + short +
 			" submit intent could not be recorded — no keystroke sent"
 	}
-	c.rememberTyped(ctx, dtachTypedKey(delivery.SessionID), typedLine{
-		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
-		storeItemID: delivery.StoreItemID, answerID: delivery.AnswerID,
-	})
 	dd := c.dtachDelivery()
 	if dd == nil {
 		return DeliveryRefuse, "no dtach delivery configured"
@@ -625,7 +630,7 @@ func (c *paneCarrier) dtachEnterGuard(
 	// has no answer waiting to be re-read, so the answer guard does not apply.
 	if !bare && !c.deliveryAnswerStillWaiting(ctx, delivery) {
 		return DeliveryRetry, "dtach session " + short +
-			" answer no longer waits for delivery — no Enter sent"
+			" answer no longer waits for delivery — " + guardRefusalSuffix(delivery)
 	}
 	return "", ""
 }
@@ -657,7 +662,7 @@ func (c *paneCarrier) dtachBeforeEnter(
 	}
 	if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
 		return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
-			" submit intent could not be recorded — no Enter sent"
+			" submit intent could not be recorded — " + unrecordedEnterSuffix(delivery)
 	}
 	delivery.PendingEnterSent = true
 	delivery.PendingEnterCount++

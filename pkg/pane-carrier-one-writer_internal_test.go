@@ -25,6 +25,10 @@ type sharedComposer struct {
 	// can hold two writers at the point where they collide.
 	beforeText func()
 	afterText  func()
+	// enters counts every Enter written, whether it submitted anything or not.
+	enters int
+	// swallowEnter models a TUI that drops an Enter.
+	swallowEnter bool
 }
 
 func (s *sharedComposer) write(text string) {
@@ -42,7 +46,8 @@ func (s *sharedComposer) write(text string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.text == "" {
+	s.enters++
+	if s.text == "" || s.swallowEnter {
 		return
 	}
 	s.turns = append(s.turns, s.text)
@@ -110,9 +115,15 @@ func (w *sharedDtachWriter) DtachSocketVerify(_ context.Context, _, _ string) bo
 type sharedTranscript struct {
 	*fakeTranscriptReader
 	boxes map[string]*sharedComposer
+	// wideOnly models a turn further back than the narrow tail: only a search
+	// from a byte mark finds it.
+	wideOnly bool
 }
 
-func (t *sharedTranscript) HoldsLine(sessionID, line string, _ *int64) bool {
+func (t *sharedTranscript) HoldsLine(sessionID, line string, since *int64) bool {
+	if t.wideOnly && since == nil {
+		return false
+	}
 	for _, turn := range t.boxes[sessionID].submitted() {
 		if strings.Contains(turn, line) {
 			return true

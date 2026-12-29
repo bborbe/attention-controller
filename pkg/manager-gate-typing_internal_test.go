@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -17,6 +18,8 @@ type typingTestCarrier struct {
 	lines []string
 	// verdict, when set, is returned instead of typing the line.
 	verdict DeliveryVerdict
+	// reason is the reason returned with verdict; empty means "scripted".
+	reason string
 	// deliveries are the delivery objects handed in, in call order.
 	deliveries []*PaneDelivery
 }
@@ -29,6 +32,9 @@ func (c *typingTestCarrier) TypeIntoPane(
 ) (DeliveryVerdict, string) {
 	c.deliveries = append(c.deliveries, delivery)
 	if c.verdict != "" {
+		if c.reason != "" {
+			return c.verdict, c.reason
+		}
 		return c.verdict, "scripted"
 	}
 	c.lines = append(c.lines, text)
@@ -135,6 +141,49 @@ var _ = Describe("typeGateRecords", func() {
 			}
 		})
 
+		// later10m moves the pass past every pause between two tries.
+		later10m := func() {
+			pass.now = libtime.DateTime(pass.now.Time().Add(10 * time.Minute))
+		}
+
+		It("waits longer between two tries of a line that is not typed", func() {
+			carrier.verdict = DeliveryRetry
+			for i := 0; i < 60; i++ {
+				pass.typeGateRecords("mgr", states, nil)
+				if i == 0 {
+					pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+				}
+				pass.now = libtime.DateTime(pass.now.Time().Add(time.Second))
+			}
+			Expect(len(carrier.deliveries)).To(BeNumerically("<=", 6), "tries in one minute")
+			Expect(pass.job.deferredGates["mgr"]).To(HaveLen(1))
+		})
+
+		It("drops a line after a fixed number of tries when the store never records it", func() {
+			carrier.verdict = DeliveryRetry
+			carrier.reason = "pane 7 submit intent could not be recorded — no keystroke sent"
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			for i := 0; i < 2*maxUnrecordedGateTries; i++ {
+				later10m()
+				pass.typeGateRecords("mgr", states, nil)
+			}
+			Expect(carrier.deliveries).To(HaveLen(maxUnrecordedGateTries))
+			Expect(pass.job.deferredGates["mgr"]).To(BeEmpty())
+		})
+
+		It("never drops a line that only waits for the composer", func() {
+			carrier.verdict = DeliveryRetry
+			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
+			for i := 0; i < 5*maxUnrecordedGateTries; i++ {
+				later10m()
+				pass.typeGateRecords("mgr", states, nil)
+			}
+			carrier.verdict = ""
+			later10m()
+			pass.typeGateRecords("mgr", states, nil)
+			Expect(carrier.lines).To(HaveLen(1))
+		})
+
 		It("types the transition once on a later pass that reports none", func() {
 			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
 			pass.typeGateRecords("mgr", states, nil)
@@ -168,6 +217,7 @@ var _ = Describe("typeGateRecords", func() {
 				Expect(carrier.lines).To(BeEmpty())
 
 				carrier.verdict = ""
+				later10m()
 				pass.typeGateRecords("mgr", states, nil)
 				pass.typeGateRecords("mgr", states, nil)
 				Expect(carrier.lines).To(HaveLen(1))
@@ -196,6 +246,7 @@ var _ = Describe("typeGateRecords", func() {
 			carrier.verdict = DeliveryRetry
 			pass.typeGateRecords("mgr", states, []ManagerGateRecord{record})
 			carrier.deliveries[0].PendingLine = "typed before"
+			later10m()
 			pass.typeGateRecords("mgr", states, nil)
 			Expect(carrier.deliveries).To(HaveLen(2))
 			Expect(carrier.deliveries[1]).To(BeIdenticalTo(carrier.deliveries[0]))
