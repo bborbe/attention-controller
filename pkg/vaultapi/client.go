@@ -145,6 +145,10 @@ type TaskItem struct {
 	Role            string   `json:"role"`
 	Stopped         bool     `json:"stopped"`
 	FlagSetBy       string   `json:"flag_set_by"`
+	// DeferDateRaw is the page's `defer_date` as written — a bare `YYYY-MM-DD` or
+	// an RFC 3339 instant. The sweep gate classifier reads it to detect a
+	// defer_date coming due (the `defer due` actionable transition).
+	DeferDateRaw string `json:"defer_date_raw"`
 }
 
 // TaskDocument is one task page's full content: the typed frontmatter plus the
