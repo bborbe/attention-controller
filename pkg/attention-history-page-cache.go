@@ -24,6 +24,7 @@ type historyPageKey struct {
 	dedupPrefix  string
 	ratedOnly    bool
 	requestID    string
+	questionID   string
 	answeredFrom string
 	answeredTo   string
 }
@@ -38,6 +39,7 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 	var dedupPrefix string
 	var ratedOnly bool
 	var requestID string
+	var questionID string
 	var answeredFrom string
 	var answeredTo string
 	for _, filter := range filters {
@@ -53,6 +55,9 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 		if filter.RequestID != "" {
 			requestID = filter.RequestID
 		}
+		if filter.QuestionID != "" {
+			questionID = filter.QuestionID
+		}
 		if filter.AnsweredFrom != nil {
 			answeredFrom = filter.AnsweredFrom.Time().UTC().Format(time.RFC3339Nano)
 		}
@@ -67,6 +72,7 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 		dedupPrefix:  dedupPrefix,
 		ratedOnly:    ratedOnly,
 		requestID:    requestID,
+		questionID:   questionID,
 		answeredFrom: answeredFrom,
 		answeredTo:   answeredTo,
 	}

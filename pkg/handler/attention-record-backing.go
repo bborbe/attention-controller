@@ -176,9 +176,14 @@ func backRecordQuestion(
 
 // closedQuestionItem returns the newest item the store already holds for this
 // question, or nil when none exists. The read is producer-filtered (the
-// session's own history) and matched on the question id exactly: the dedup
-// prefix is only a pre-filter, so a longer question id sharing the prefix
-// cannot stand in for this one.
+// session's own history) and filtered server-side on the question id EXACTLY.
+//
+// ⚠️ Not on the dedup key: a hook-created question item carries a content hash
+// as its `dedup_key` and the question id only in `question_id`, so a
+// DedupKeyPrefix read filtered it out before the loop ever saw it — and a
+// question whose only item is such a card would get a new item per click again.
+// The exact QuestionID filter keeps the read bounded to this question's items,
+// so a busy session's newer items cannot push it out of the page either.
 func closedQuestionItem(
 	ctx context.Context,
 	store pkg.AttentionStore,
@@ -186,8 +191,8 @@ func closedQuestionItem(
 	questionID pkg.ItemID,
 ) (*pkg.Item, error) {
 	items, err := store.History(ctx, 10, 0, pkg.HistoryFilter{
-		Producers:      []pkg.ProducerID{pkg.ProducerID(record.SessionID)},
-		DedupKeyPrefix: pkg.DedupKey(questionID),
+		Producers:  []pkg.ProducerID{pkg.ProducerID(record.SessionID)},
+		QuestionID: questionID.String(),
 	})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "read question history failed")

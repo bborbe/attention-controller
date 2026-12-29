@@ -192,4 +192,115 @@ var _ = Describe("Record backing middleware on an ended question", func() {
 			"a question whose item already closed must not mint a new item per click")
 		Expect(history[0].ItemID).To(Equal(created.ItemID))
 	})
+
+	// pushHookQuestion stores a hook-created question card: a content-hash dedup
+	// key and the question id only in `question_id`.
+	pushHookQuestion := func(
+		producerID string,
+		dedup string,
+		qid string,
+		reason pkg.CloseReason,
+	) *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(producerID),
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			LivenessRef:     pkg.LivenessRef("session:" + producerID),
+			DedupKey:        pkg.DedupKey(dedup),
+			InterruptClass:  pkg.InterruptClass("pick"),
+			Payload:         pkg.Payload("Pick a color?"),
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			QuestionID:      qid,
+			AskTool:         pkg.AskUserQuestionTool,
+			OperatorOnly:    true,
+		})
+		Expect(err).To(BeNil())
+		_, err = store.CloseWithReason(ctx, item.ItemID, reason)
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	It("reuses a closed hook-created item whose dedup key is a content hash", func() {
+		// ⚠️ A hook-created card carries a content hash as its dedup key and the
+		// question id only in `question_id`: a dedup-prefix lookup misses it and
+		// the click would mint a new item per click again.
+		hook := pushHookQuestion(
+			sessionID, "content-hash-3f2a9c", questionID, pkg.QuestionCancelledCloseReason,
+		)
+
+		for i := 0; i < 11; i++ {
+			resp := postAnswer()
+			Expect(resp.Code).To(Equal(http.StatusConflict))
+			code, reason := failureOf(resp)
+			Expect(code).To(Equal(pkg.ErrorCodeQuestionEnded))
+			Expect(reason).To(Equal(pkg.QuestionCancelledCloseReason.String()))
+		}
+
+		history := historyForQuestion()
+		Expect(history).To(HaveLen(1),
+			"the closed hook item is reused; no new item per click")
+		Expect(history[0].ItemID).To(Equal(hook.ItemID))
+	})
+
+	It("still finds the closed hook item when the session has newer items", func() {
+		// ⚠️ More than the page limit of newer items in the same session: a read
+		// that only took the newest 10 would miss the closed item and push a new one.
+		hook := pushHookQuestion(
+			sessionID, "content-hash-3f2a9c", questionID, pkg.QuestionCancelledCloseReason,
+		)
+		for i := 0; i < 12; i++ {
+			_, err := store.Push(ctx, pkg.PushRequest{
+				ProducerID:      pkg.ProducerID(sessionID),
+				ProducerKind:    pkg.SessionProducerKind,
+				LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+				DedupKey:        pkg.DedupKey("newer-item-" + string(rune('a'+i))),
+				InterruptClass:  pkg.InterruptClass("pick"),
+				Payload:         pkg.Payload("a newer question"),
+				AnswerMechanism: pkg.MessageAnswerMechanism,
+				QuestionID:      "other-question-" + string(rune('a'+i)),
+				OperatorOnly:    true,
+			})
+			Expect(err).To(BeNil())
+		}
+
+		resp := postAnswer()
+		Expect(resp.Code).To(Equal(http.StatusConflict))
+		code, reason := failureOf(resp)
+		Expect(code).To(Equal(pkg.ErrorCodeQuestionEnded))
+		Expect(reason).To(Equal(pkg.QuestionCancelledCloseReason.String()))
+
+		history := historyForQuestion()
+		Expect(history).To(HaveLen(1))
+		Expect(history[0].ItemID).To(Equal(hook.ItemID))
+	})
+
+	It("never matches an item of another question or another session", func() {
+		// Both are closed with a different reason: a wrong match would answer with
+		// that reason instead of the click's own question_cancelled.
+		pushHookQuestion(
+			sessionID, "content-hash-other-q", "another-question",
+			pkg.QuestionRefusedCloseReason,
+		)
+		pushHookQuestion(
+			"99999999-9999-4999-8999-999999999999", "content-hash-other-session",
+			questionID, pkg.QuestionRefusedCloseReason,
+		)
+
+		resp := postAnswer()
+		Expect(resp.Code).To(Equal(http.StatusConflict))
+		code, reason := failureOf(resp)
+		Expect(code).To(Equal(pkg.ErrorCodeQuestionEnded))
+		Expect(reason).To(Equal(pkg.QuestionCancelledCloseReason.String()),
+			"neither another question's item nor another session's item stands in for this one")
+
+		own := pkg.Items{}
+		for _, item := range historyForQuestion() {
+			if item.ProducerID == pkg.ProducerID(sessionID) {
+				own = append(own, item)
+			}
+		}
+		Expect(own).To(HaveLen(1),
+			"only this session's own failed record exists for this question")
+		Expect(own[0].CloseReason).To(Equal(pkg.QuestionCancelledCloseReason))
+	})
 })
