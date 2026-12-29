@@ -219,9 +219,15 @@ func (c *paneCarrier) joinedDeliveries(joined joinedLines) ([]*PaneDelivery, str
 			// arguments, or not run at all.
 			return nil, "one is a slash command"
 		}
+		markerID, markerStamp := cardFromRenderedLine(part.line)
 		storeItemID, answerStamp := part.storeItemID, ""
 		if storeItemID == "" {
-			storeItemID, answerStamp = cardFromRenderedLine(part.line)
+			storeItemID = markerID
+		}
+		// An answer without an answer id is tied to its card's current answer by
+		// the answered-at stamp in its line, as in submitStranded.
+		if part.answerID == "" {
+			answerStamp = markerStamp
 		}
 		if storeItemID == "" && !part.bare {
 			return nil, "one answer names no card"

@@ -231,6 +231,18 @@ var _ = Describe("a composer holding joined carrier lines", func() {
 		Expect(box.enters).To(Equal(0))
 	})
 
+	It("ties an answer without an answer id to its card by the stamp in its line", func() {
+		const stamp = "2026-01-02T03:04:05Z"
+		useRoute(true)
+		join(
+			typed("Operator answer, via attention board: allow ["+cardA+" @ "+stamp+"]", cardA),
+			typed(gateLine, ""),
+		)
+		Expect(sendGate()).To(Equal(DeliveryOK))
+		Expect(guard.last.StoreItemID).To(Equal(cardA))
+		Expect(guard.last.AnswerStamp).To(Equal(stamp))
+	})
+
 	It("gets no Enter when an answer in it names no card", func() {
 		useRoute(true)
 		untied := typed("Operator answer, via attention board: allow", "")
