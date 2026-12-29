@@ -124,6 +124,23 @@ var _ = Describe("questionReconcileJob record questions", func() {
 			"an open question must stay on the board")
 	})
 
+	It("does not wake the board for a record question with an empty id", func() {
+		// The text-and-time join would find the ended menu, but with no question
+		// id the record cannot be tied to that tool_result — the card stays.
+		checker := installSynthetic(
+			sessionID,
+			`{"type": "assistant", "timestamp": "2026-11-03T14:10:00.000Z", "message": {"content": [{"type": "tool_use", "id": "toolu_syn_01", "name": "AskUserQuestion", "input": {"questions": [{"question": "Pick a color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Red"}]}]}}]}}`+"\n"+
+				`{"type": "user", "timestamp": "2026-11-03T14:10:00.195Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_syn_01", "is_error": true, "content": "The user doesn't want to proceed with this tool use."}]}}`+"\n",
+			true,
+		)
+		choiceRecord("", "Pick a color?", "2026-11-03T14:10:01Z")
+
+		job(checker).cycle(ctx)
+
+		Expect(notifier.Generation()).To(Equal(uint64(0)),
+			"a question with no id cannot be tied to a tool_result and keeps its card")
+	})
+
 	It("does not wake the board when only the old session id reads dead", func() {
 		// A session continued under a new id reads its old id as gone while the
 		// question is still open: the session-gone arm is not evidence about THIS

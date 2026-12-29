@@ -24,12 +24,20 @@ import "context"
 // only on a tool_result for the question itself. An unreadable transcript, a
 // record with no question id, or a nil checker proves nothing and keeps the card
 // (the record card is also the safety net when no store item exists).
+//
+// ⚠️ An EMPTY question id fails open BEFORE any transcript lookup: the lookup
+// would fall back to matching the question text and ask time, which proves a
+// menu with that text ended — not that THIS question did. A record with no id
+// cannot be tied to a tool_result, so its card stays.
 func RecordQuestionEndedByTranscript(
 	ctx context.Context,
 	checker QuestionEndedChecker,
 	read SessionRecordRead,
 ) bool {
 	if checker == nil || read.Question == nil || !read.Question.IsOpen() {
+		return false
+	}
+	if read.Question.ID == "" {
 		return false
 	}
 	if read.Question.Kind != ChoiceSessionRecordQuestionKind {
