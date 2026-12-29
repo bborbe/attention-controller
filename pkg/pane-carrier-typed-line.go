@@ -45,11 +45,14 @@ type typedLine struct {
 // it so a restart can restore it.
 func (c *paneCarrier) rememberTyped(ctx context.Context, pane int, typed typedLine) {
 	c.typedMu.Lock()
+	defer c.typedMu.Unlock()
 	if c.typed == nil {
 		c.typed = map[int]typedLine{}
 	}
 	c.typed[pane] = typed
-	c.typedMu.Unlock()
+	// ⚠️ Persist while still holding the lock: a stale snapshot written after an
+	// unlock could overwrite a newer line's durable record under concurrent
+	// same-pane deliveries.
 	c.persistTyped(ctx, pane, typed)
 }
 
@@ -107,17 +110,18 @@ func (c *paneCarrier) rememberTypedEnter(
 	delivery *PaneDelivery,
 ) {
 	c.typedMu.Lock()
+	defer c.typedMu.Unlock()
 	typed, ok := c.typed[pane]
-	if ok && typed.line == line {
-		typed.enterSent = delivery.PendingEnterSent
-		typed.enterCount = delivery.PendingEnterCount
-		typed.enterAt = delivery.PendingEnterAt
-		c.typed[pane] = typed
-	}
-	c.typedMu.Unlock()
 	if !ok || typed.line != line {
 		return
 	}
+	typed.enterSent = delivery.PendingEnterSent
+	typed.enterCount = delivery.PendingEnterCount
+	typed.enterAt = delivery.PendingEnterAt
+	c.typed[pane] = typed
+	// ⚠️ Persist while still holding the lock: a stale snapshot written after an
+	// unlock could overwrite or resurrect the durable record under concurrent
+	// same-pane deliveries.
 	c.persistTyped(ctx, pane, typed)
 }
 

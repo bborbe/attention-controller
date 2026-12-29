@@ -825,6 +825,17 @@ var _ = Describe("pane carrier", func() {
 			Expect(reason).To(ContainSubstring("submitted"))
 		})
 
+		// A failed Enter record fails closed: the line is typed, but no Enter is sent.
+		It("sends no Enter when the Enter record cannot be written", func() {
+			writer.swallowEnter = false
+			carrier.intents = &fakeSubmitIntents{enterErr: errors.New("store unavailable")}
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("submit intent could not be recorded — no Enter sent"))
+			Expect(writer.sent).To(HaveLen(1), "only the typed line; no Enter")
+			Expect(writer.sent[0].text).NotTo(Equal("\r"))
+		})
+
 		It("sends no keystroke after the last Enter", func() {
 			carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(writer.sent).To(HaveLen(1 + carrier.submitAttempts))

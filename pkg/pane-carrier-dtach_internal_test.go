@@ -302,6 +302,21 @@ var _ = Describe("pane carrier dtach socket route", func() {
 			"nothing was typed, so the in-process marker is cleared")
 	})
 
+	// A failed Enter record fails closed: the line is typed, but no Enter is sent.
+	It("sends no Enter when the Enter record cannot be written", func() {
+		writer.onSend = func(text string) {
+			writer.screens = []string{dtachScreen(text)}
+		}
+		carrier.intents = &fakeSubmitIntents{enterErr: errors.New("store unavailable")}
+
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("submit intent could not be recorded — no Enter sent"))
+		Expect(writer.sends).To(HaveLen(1), "only the typed line; no Enter")
+		Expect(writer.sends[0].text).NotTo(Equal("\r"))
+	})
+
 	// A killed or timed-out `ps` snapshot used to read as "not under dtach" and
 	// refuse the answer with `no pane on …`. It retries within the answer's wait
 	// and delivers exactly once when the snapshot succeeds.
