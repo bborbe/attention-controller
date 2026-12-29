@@ -329,7 +329,7 @@ func sweepGateReadTask(
 	if err != nil {
 		return nil, err
 	}
-	return &SweepGateTask{
+	task := &SweepGateTask{
 		Name:         item.Title,
 		Status:       item.Status,
 		Phase:        item.Phase,
@@ -341,7 +341,35 @@ func sweepGateReadTask(
 		UpdatedAt:    sweepGateUpdatedAt(item.UpdatedAt),
 		DeferDate:    item.DeferDateRaw,
 		Liveness:     SweepGateLivenessNone,
-	}, nil
+	}
+	// A task's log file, when it exists, is the sweep's change signal: a worker
+	// that logs to its log file no longer writes `# Progress` on the page, so
+	// hashing the page would read a working worker as stuck.
+	if content, ok := sweepGateReadLogFile(ctx, client, item); ok {
+		task.HasLog = true
+		task.ProgressHash = SweepGateLogProgressHash(content)
+	}
+	return task, nil
+}
+
+// sweepGateReadLogFile reads the task's log file through vault-api.
+//
+// An absent log file, an empty body, or a read error all answer "no log file",
+// which keeps the page as the change signal exactly as today — a transient
+// vault-api failure must never turn a working task into a stuck one.
+func sweepGateReadLogFile(
+	ctx context.Context,
+	client vaultapi.Client,
+	item vaultapi.TaskItem,
+) (string, bool) {
+	page, err := client.GetPage(ctx, item.Vault, SweepGateLogPath(item.Title))
+	if err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(page.Content) == "" {
+		return "", false
+	}
+	return page.Content, true
 }
 
 // sweepGateUpdatedAt parses the list projection's `updated_at`. An unparseable

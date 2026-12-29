@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the sweep-gate stuck rules read a task's log file when one exists.** Once task logs move to dedicated log files a worker writes `logs/tasks/<page name> Log.md` and never touches the page, so the `# Progress` hash and the page change instant both stop moving and a working session reads as stuck. `SweepGateTask` gains `HasLog` and `LogChangedAt`; `sweepGateReadTask` (`pkg/sweep-gate-resolve.go`) reads the log file through vault-api `GetPage` and sets `ProgressHash = SweepGateLogProgressHash(content)`; `SweepGateIdleStuck` (`pkg/sweep-gate-stuck.go`) measures `LogChangedAt` when `HasLog`; `sweepGateSnapshotTask` gains `progress_changed_at` (`pkg/sweep-gate-classify.go`), carried across ticks so the idle rule can measure the log file's age (vault-api serves a page's content, not its mtime). A bulk move leaves the hash unchanged because the entries move to the log verbatim. Tests: `pkg/sweep-gate-stuck_internal_test.go`, `pkg/sweep-gate-resolve_internal_test.go`, `pkg/sweep-gate-classify_internal_test.go`. Task: 2d7310f3-eac0-4930-aeb1-5be2bbe9c9b5
+
 ## v0.187.5
 
 - fix: **the sweep gate classifier emits `defer due` when a task's `defer_date` comes due.** `pkg/sweep-gate-classify.go` `sweepGateSnapshotTask` gains `Deferred` (from `sweepGateIsDeferred(now, task.DeferDate)` — the same date/instant rule as claude-supervisor's `sweepgate.IsDeferred`), `sweepGateRowEvents` appends `defer due: <name>` on a deferred→due crossing, and `SweepGateTask.DeferDate` is read from vault-api's `defer_date_raw` (`pkg/vaultapi/client.go` `TaskItem.DeferDateRaw`, `pkg/sweep-gate-resolve.go`). Tests: `pkg/sweep-gate-classify_internal_test.go` (`defer due` event; `sweepGateIsDeferred` date/instant/empty cases). Task: 950a0c7c-252e-4ed2-8dcf-39433b873f35

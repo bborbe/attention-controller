@@ -122,6 +122,56 @@ var _ = Describe("sweep gate classifier", func() {
 		})
 	})
 
+	Describe("sweepGateApplyLogChangeClock", func() {
+		now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+		It("carries the previous tick's clock while the log hash is unchanged", func() {
+			earlier := now.Add(-31 * time.Minute)
+			prev := &sweepGateSnapshot{Tasks: map[string]sweepGateSnapshotTask{
+				"With Log": {
+					ProgressHash:      "hash-a",
+					ProgressChangedAt: libtime.DateTime(earlier).String(),
+				},
+			}}
+			tracked := []*SweepGateTask{{Name: "With Log", HasLog: true, ProgressHash: "hash-a"}}
+
+			sweepGateApplyLogChangeClock(tracked, prev, now)
+
+			Expect(tracked[0].LogChangedAt).To(BeTemporally("==", earlier))
+		})
+
+		It("resets the clock to now when a new log entry moves the hash", func() {
+			earlier := now.Add(-31 * time.Minute)
+			prev := &sweepGateSnapshot{Tasks: map[string]sweepGateSnapshotTask{
+				"With Log": {
+					ProgressHash:      "hash-a",
+					ProgressChangedAt: libtime.DateTime(earlier).String(),
+				},
+			}}
+			tracked := []*SweepGateTask{{Name: "With Log", HasLog: true, ProgressHash: "hash-b"}}
+
+			sweepGateApplyLogChangeClock(tracked, prev, now)
+
+			Expect(tracked[0].LogChangedAt).To(BeTemporally("==", now))
+		})
+
+		It("starts the clock at now on first sight of a log file", func() {
+			tracked := []*SweepGateTask{{Name: "With Log", HasLog: true, ProgressHash: "hash-a"}}
+
+			sweepGateApplyLogChangeClock(tracked, nil, now)
+
+			Expect(tracked[0].LogChangedAt).To(BeTemporally("==", now))
+		})
+
+		It("leaves a task with no log file untouched", func() {
+			tracked := []*SweepGateTask{{Name: "No Log", ProgressHash: "hash-a"}}
+
+			sweepGateApplyLogChangeClock(tracked, nil, now)
+
+			Expect(tracked[0].LogChangedAt.IsZero()).To(BeTrue())
+		})
+	})
+
 	Describe("gate-verdict fail-open", func() {
 		It("emits once per distinct reason and stays quiet on a repeat", func() {
 			dir := GinkgoT().TempDir()

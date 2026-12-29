@@ -54,13 +54,23 @@ type SweepGateTask struct {
 	Goals []string
 	// ProgressHash is the `# Progress` section's hash — the sweep's change
 	// signal, and what lets a stuck verdict assert "no Progress entry" rather
-	// than "no frontmatter change".
+	// than "no frontmatter change". When the task has a log file, it is the
+	// hash of the log file's entries (see SweepGateLogProgressHash) instead.
 	ProgressHash string
 	// Met is the `n/m` checkbox reading, or `—` for a page with no boxes.
 	Met string
 	// UpdatedAt is the page's own change instant, standing in for the file
 	// mtime the script stat'd. The idle-stuck rule measures the age of this.
 	UpdatedAt time.Time
+	// HasLog is true when the task's log file exists (logs/tasks/<name> Log.md).
+	// Both stuck rules then read the log file: ProgressHash is the log's hash
+	// and the idle rule measures LogChangedAt instead of UpdatedAt.
+	HasLog bool
+	// LogChangedAt is when the task's log file was last observed to change —
+	// the previous tick's value while the log's hash is unchanged, now when it
+	// moved (or on first sight). The idle-stuck rule measures the age of this
+	// when HasLog is true.
+	LogChangedAt time.Time
 	// DeferDate is the page's raw `defer_date` scalar (empty when absent). The
 	// classifier compares its deferred state across ticks: a row crossing from
 	// deferred to due is the `defer due` actionable transition.
@@ -90,6 +100,46 @@ func SweepGateProgressHash(body string) string {
 	section, _ := sweepGateSection(body, "Progress")
 	sum := sha256.Sum256([]byte(section))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// SweepGateLogPath returns the vault-relative path of a task's log file:
+// logs/tasks/<page name> Log.md — the location decided for every page's log.
+func SweepGateLogPath(pageName string) string {
+	return "logs/tasks/" + pageName + " Log.md"
+}
+
+// SweepGateLogProgressHash hashes a task log file's entry body — the log
+// content with its `---` frontmatter block stripped.
+//
+// ⚠️ The entry body is deliberately the same text the page's `# Progress`
+// section held before a move: `vault-cli log move` appends the entries verbatim
+// to the log file and removes them from the page, so the hash is UNCHANGED
+// across a bulk move. That is what makes the migration count as neither
+// progress nor a stuck verdict.
+func SweepGateLogProgressHash(content string) string {
+	sum := sha256.Sum256([]byte(sweepGateLogBody(content)))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// sweepGateLogBody returns the log file's content with its frontmatter block
+// and the blank line after it removed. A content with no frontmatter is
+// returned unchanged.
+func sweepGateLogBody(content string) string {
+	lines := strings.Split(content, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return content
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "---" {
+			continue
+		}
+		rest := lines[i+1:]
+		for len(rest) > 0 && strings.TrimSpace(rest[0]) == "" {
+			rest = rest[1:]
+		}
+		return strings.Join(rest, "\n")
+	}
+	return content
 }
 
 // SweepGateCheckboxCount renders `n/m` ticked-versus-total checkboxes, or `—`
