@@ -6,7 +6,9 @@ package pkg
 
 import (
 	"context"
+	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -250,5 +252,51 @@ var _ = Describe("pane typed-line persistence", func() {
 		Expect(store.recorded).To(ContainElement(7))
 		Expect(store.cleared).To(ContainElement(7))
 		Expect(store.lines).NotTo(HaveKey(7))
+	})
+
+	// The record carries the card identity and the Enter state; a restart
+	// restores them unchanged.
+	It("persists and restores the card identity and Enter state of the typed line", func() {
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+		carrier.rememberTyped(ctx, 7, typedLine{
+			sessionID: sessionID, line: line, at: 50, hasAt: true,
+			storeItemID: "abcdef0123456789", answerID: AnswerID("answer-1"),
+			enterSent: true, enterCount: 2, enterAt: libtime.DateTime(t0),
+		})
+		record, ok := store.lines[7]
+		Expect(ok).To(BeTrue())
+		Expect(record.StoreItemID).To(Equal("abcdef0123456789"))
+		Expect(record.AnswerID).To(Equal(AnswerID("answer-1")))
+		Expect(record.EnterSent).To(BeTrue())
+		Expect(record.EntersSent).To(Equal(2))
+		Expect(record.LastEnterAt).NotTo(BeNil())
+		Expect(record.LastEnterAt.Time()).To(Equal(t0))
+
+		restarted := &paneCarrier{typedLines: store}
+		restarted.ensureTypedRestored(ctx)
+		restored, ok := restarted.typed[7]
+		Expect(ok).To(BeTrue())
+		Expect(restored.storeItemID).To(Equal("abcdef0123456789"))
+		Expect(restored.answerID).To(Equal(AnswerID("answer-1")))
+		Expect(restored.enterSent).To(BeTrue())
+		Expect(restored.enterCount).To(Equal(2))
+		Expect(restored.enterAt.Time()).To(Equal(t0))
+	})
+
+	It("restores an old record written before the new fields existed", func() {
+		store.lines = map[int]PaneTypedLine{
+			7: {SessionID: sessionID, Line: "attention gate: old", Bare: true, At: 50, HasAt: true},
+		}
+		restarted := &paneCarrier{typedLines: store}
+		restarted.ensureTypedRestored(ctx)
+		restored, ok := restarted.typed[7]
+		Expect(ok).To(BeTrue())
+		Expect(restored.line).To(Equal("attention gate: old"))
+		Expect(restored.storeItemID).To(BeEmpty())
+		Expect(restored.answerID).To(BeEmpty())
+		Expect(restored.enterSent).To(BeFalse())
+		Expect(restored.enterCount).To(BeZero())
+		Expect(restored.enterAt.Time().IsZero()).To(BeTrue())
 	})
 })
