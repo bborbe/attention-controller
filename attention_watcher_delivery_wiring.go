@@ -54,6 +54,14 @@ func addAttentionWatcherDeliveryJob(
 			waker.Set(wakeable.Wake)
 		}
 	}
+	// The carrier re-reads the card through the job's guard directly before every
+	// Enter, so an answer taken by the Stop-hook pointer poll, withdrawn, or
+	// superseded mid-attempt is never pressed into the session.
+	if guard, ok := job.(pkg.DeliveryAnswerGuard); ok {
+		if setter, ok := carrier.(interface{ SetAnswerGuard(pkg.DeliveryAnswerGuard) }); ok {
+			setter.SetAnswerGuard(guard)
+		}
+	}
 	runner.Add(ctx, job.Run)
 }
 
