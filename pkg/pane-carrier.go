@@ -261,8 +261,29 @@ func (c *paneCarrier) SessionPane(
 }
 
 // AcquireTyping implements PaneLocator over the carrier's own typing turns.
+//
+// ⚠️ The turn is keyed on the newest session id of the asker's continuation
+// chain: the old id and the new id of a continued session type into the same
+// pane, so they must share one turn. A chain that could not be followed
+// unambiguously keeps the session's own id — an unclear chain never merges two
+// conversations into one turn.
 func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
-	return c.typing.tryAcquire(sessionID)
+	return c.typing.tryAcquire(c.typingKey(sessionID))
+}
+
+// typingKey is the session id the per-session typing turn is keyed on: the
+// newest id of the asker's continuation chain on a clear chain, the session's
+// own id otherwise.
+func (c *paneCarrier) typingKey(sessionID string) string {
+	reader, ok := c.transcripts.(continuationChainReader)
+	if !ok {
+		return sessionID
+	}
+	chain := reader.ContinuationChain(sessionID)
+	if !chain.Clear || len(chain.Segments) == 0 {
+		return sessionID
+	}
+	return chain.Segments[len(chain.Segments)-1].SessionID
 }
 
 // PaneCarrierAndLocator is what NewPaneCarrier returns: the prose carrier plus
@@ -389,8 +410,10 @@ func (c *paneCarrier) TypeIntoPane(
 	bare bool,
 ) (DeliveryVerdict, string) {
 	// ⚠️ Taken before anything reads or changes the delivery: a busy session
-	// leaves the caller's entry exactly as it was.
-	release, ok := c.typing.tryAcquire(delivery.SessionID)
+	// leaves the caller's entry exactly as it was. The turn is keyed on the
+	// newest id of the asker's continuation chain, so the old id and the new id
+	// of a continued session share it.
+	release, ok := c.AcquireTyping(delivery.SessionID)
 	if !ok {
 		glog.V(2).Infof(
 			"carrier=type-into-pane item=%s session=%s verdict=%s",
