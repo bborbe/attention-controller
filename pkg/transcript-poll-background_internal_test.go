@@ -23,8 +23,8 @@ import (
 
 var _ = Describe("a background poll's output read proves the answer", func() {
 	const (
-		itemID        = "bbbbbbbb111122223333444455556666"
-		otherID       = "dddddddd111122223333444455556666"
+		itemID        = "abcdef0123456789abcdef0123456789"
+		otherID       = "0123456789abcdef0123456789abcdef"
 		taskPath      = "/tmp/attention-spec/tasks/task-a.output"
 		otherTaskPath = "/tmp/attention-spec/tasks/task-b.output"
 		oldID         = "aaaaaaaa-1111-4222-8333-444444444444"
