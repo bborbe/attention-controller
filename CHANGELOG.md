@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.189.1
 
 - fix: **the delivery at-prompt check follows a continued session to the newest transcript instead of reading the frozen old one.** A card posted before a session continued targets the old session id; the old transcript ends with `continued-in` while a turn is open, so `AtPrompt` read it as mid-turn and the delivery was refused or waited on the frozen transcript. `AtPromptAcrossContinuation` resolves the session's continuation chain and reads the at-prompt state of the newest transcript, refusing on an unclear chain (loop, several successors, unreadable or missing transcript); `dtachStateGuard` and `parkedDeliveryPane` use it, and callers outside delivery proof keep the unchanged single-transcript `AtPrompt`. Tests: `pkg/transcript-continuation_internal_test.go` (`AtPromptAcrossContinuation`: old transcript ends with `continued-in` and newest at prompt, several continuations, newest mid-turn, loop, several successors, unreadable continued transcript, single-transcript fallback, absent session), `pkg/continued-session-atprompt_internal_test.go` (dtach state guard and parked delivery pane delivery-path specs; the dtach specs fail before the fix).
 
