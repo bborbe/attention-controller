@@ -518,7 +518,7 @@ func (a *attentionStreamHandler) render(
 	var recordCards map[pkg.ItemID]recordCardInfo
 	if a.records != nil && a.recordProjector != nil {
 		recordItems, cards, recordErr := recordBoardItems(
-			ctx, items, a.records, a.recordProjector, a.questionEnded,
+			ctx, a.store, items, a.records, a.recordProjector, a.questionEnded,
 		)
 		if recordErr != nil {
 			glog.Warningf("stream session-record read failed: %v", recordErr)

@@ -928,6 +928,13 @@ type sessionProcessRecord struct {
 	// on when it continued under a new session id (`parkedJobId` in the
 	// registry). Empty for a session that is not parked.
 	ParkedJobID string `json:"parkedJobId"`
+	// JobID is the background job id the session runs as (`jobId` in the
+	// registry). Claude Code writes the SHORT job id here (the first 8 chars of
+	// the session id, e.g. "1a2b3c4d"), not the full session id — the same value
+	// a parked interactive record names in ParkedJobID.
+	JobID string `json:"jobId"`
+	// Kind is the registry record's kind (`interactive`, `bg`).
+	Kind string `json:"kind"`
 }
 
 // ParkedSessionState is what one parked-session lookup proved.
@@ -946,22 +953,32 @@ const (
 )
 
 // ParkedSessionLookup is an optional PaneTextWriter interface: the interactive
-// session parked on a background job id, when the registry proves it.
+// session parked on the background job a continued session runs as, when the
+// registry proves it.
 type ParkedSessionLookup interface {
-	ParkedSessionFor(ctx context.Context, jobID string) (SessionEntry, ParkedSessionState)
+	ParkedSessionFor(ctx context.Context, sessionID string) (SessionEntry, ParkedSessionState)
 }
 
-// ParkedSessionFor returns the session whose registry record has parkedJobId
-// == jobID, when exactly one record names it and that record's process is
-// alive and is the one the record describes (pid and start time). A stale
-// record, a dead or reused pid, or several records naming the job answer
-// not-found: a stale parkedJobId must never send an answer into another
-// conversation. An unreadable registry or process list answers lookup-failed.
+// ParkedSessionFor returns the interactive session parked on sessionID's
+// background job, when exactly one record names it and that record's process
+// is alive and is the one the record describes (pid and start time).
+//
+// ⚠️ The registry's parkedJobId is the SHORT job id (the `jobId` of the
+// session's own registry record), not the full session id. The job id is
+// resolved from the record whose sessionId is exactly sessionID; only when
+// that record is missing or carries no jobId may a short parkedJobId match as
+// a prefix of at least parkedJobIDMinPrefixLen characters of sessionID on an
+// interactive record — and the caller's transcript chain check (continued-in)
+// still proves the parked session continued into exactly this session id. A
+// stale record, a dead or reused pid, several matching records or an ambiguous
+// prefix answer not-found: a stale parkedJobId must never send an answer into
+// another conversation. An unreadable registry or process list answers
+// lookup-failed.
 func (w *wrapperPaneTextWriter) ParkedSessionFor(
 	ctx context.Context,
-	jobID string,
+	sessionID string,
 ) (SessionEntry, ParkedSessionState) {
-	records, ok := w.sessionRegistry().listParked(ctx, w.sessionsDir(), jobID)
+	records, ok := w.sessionRegistry().listParkedFor(ctx, w.sessionsDir(), sessionID)
 	if !ok {
 		return SessionEntry{}, ParkedSessionLookupFailed
 	}
@@ -1130,7 +1147,25 @@ func (c *sessionRegistryCache) listParked(
 	sessionsDir string,
 	jobID string,
 ) ([]sessionProcessRecord, bool) {
-	if sessionsDir == "" || jobID == "" {
+	if jobID == "" {
+		return nil, true
+	}
+	return c.listParkedMatching(ctx, sessionsDir, func(record sessionProcessRecord) bool {
+		return record.ParkedJobID == jobID
+	})
+}
+
+// listParkedMatching scans the registry and returns the valid records for
+// which match is true. ok is false when the scan could not complete (an
+// unreadable directory, an unreadable or unparsable entry, or a cancelled
+// context): the caller retries rather than reading a partial scan as "not
+// parked".
+func (c *sessionRegistryCache) listParkedMatching(
+	ctx context.Context,
+	sessionsDir string,
+	match func(sessionProcessRecord) bool,
+) ([]sessionProcessRecord, bool) {
+	if sessionsDir == "" {
 		return nil, true
 	}
 	c.mu.Lock()
@@ -1165,11 +1200,82 @@ func (c *sessionRegistryCache) listParked(
 		if !cached.valid {
 			continue
 		}
-		if cached.record.ParkedJobID == jobID {
+		if match(cached.record) {
 			out = append(out, cached.record)
 		}
 	}
 	return out, true
+}
+
+// listParkedFor returns the registry records parked on the background job of
+// sessionID.
+//
+// ⚠️ Claude Code writes the SHORT job id into parkedJobId (the `jobId` of the
+// session's own registry record, e.g. "1a2b3c4d"), not the full session id. The
+// job id is resolved from the record whose sessionId is exactly sessionID; a
+// parked record matches when its parkedJobId equals that job id. When that
+// record is missing or carries no jobId, a parkedJobId equal to sessionID (the
+// full-id form) or a prefix of sessionID on an interactive record matches —
+// the caller's transcript chain check (continued-in) proves the parked session
+// continued into exactly this session id. ok is false when the registry could
+// not be read.
+func (c *sessionRegistryCache) listParkedFor(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+) ([]sessionProcessRecord, bool) {
+	if sessionsDir == "" || sessionID == "" {
+		return nil, true
+	}
+	record, found, err := c.lookup(ctx, sessionsDir, sessionID)
+	if err != nil {
+		return nil, false
+	}
+	if found && record.JobID != "" {
+		return c.listParked(ctx, sessionsDir, record.JobID)
+	}
+	return c.listParkedByPrefix(ctx, sessionsDir, sessionID)
+}
+
+// parkedJobIDMinPrefixLen is the shortest parkedJobId a prefix match accepts.
+// Claude Code writes the 8-char short job id (the first 8 chars of the session
+// id); a shorter parkedJobId would match many sessions by chance.
+const parkedJobIDMinPrefixLen = 8
+
+// parkedByPrefixMatch reports whether record is parked on sessionID by the
+// full-id form or by a short job id prefix of at least parkedJobIDMinPrefixLen
+// chars on an interactive record.
+func parkedByPrefixMatch(record sessionProcessRecord, sessionID string) bool {
+	parked := record.ParkedJobID
+	if parked == "" {
+		return false
+	}
+	if parked == sessionID {
+		return true
+	}
+	return record.Kind == "interactive" &&
+		len(parked) >= parkedJobIDMinPrefixLen &&
+		len(parked) < len(sessionID) &&
+		strings.HasPrefix(sessionID, parked)
+}
+
+// listParkedByPrefix returns the registry records whose parkedJobId is
+// sessionID itself or a prefix of it of at least parkedJobIDMinPrefixLen chars
+// on an interactive record. Several matches stay ambiguous and answer
+// not-found; the caller's transcript chain check proves the parked session
+// continued into exactly sessionID. ok is false when the registry could not be
+// read.
+func (c *sessionRegistryCache) listParkedByPrefix(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+) ([]sessionProcessRecord, bool) {
+	if sessionID == "" {
+		return nil, true
+	}
+	return c.listParkedMatching(ctx, sessionsDir, func(record sessionProcessRecord) bool {
+		return parkedByPrefixMatch(record, sessionID)
+	})
 }
 
 // lookupIndexed serves a lookup for a session the index already maps to its

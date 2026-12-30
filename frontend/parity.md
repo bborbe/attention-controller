@@ -40,6 +40,7 @@ endpoints for agents/CLI. The board's own controls are listed below.
 - [x] **Acknowledge**: posts `/close`; the card leaves; note "Acknowledged." — ack-record.spec.ts: "Acknowledge posts /close and the card leaves"; ack-record.spec.ts: "Acknowledge shows the 'Acknowledged.' note"
 - [x] **Corner X on an ack card**: same close. — ack-record.spec.ts: "the corner X on an ack card posts /close"
 - [x] **Dimmed record**: answered cards render dimmed; the corner X closes them (posts `/close`, answers nothing). — ack-record.spec.ts: "a dimmed record's corner X posts /close and answers nothing"; filters.spec.ts: "hide-answered toggles the parked dimmed records and the URL, with no request"
+- [x] **Corner X on a card the store no longer holds open**: `/hide` answers 409 `ITEM_NOT_OPEN`; the page re-reads the board, the card leaves and the note says it was no longer open. — record-card.spec.ts: "the X on a card the store no longer holds open re-reads the board"
 
 ## Card controls
 

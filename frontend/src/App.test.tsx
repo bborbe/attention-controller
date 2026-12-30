@@ -377,3 +377,64 @@ describe("App local answer lock", () => {
     expect(container.querySelector('li.item[data-item-id="again-1"]')).toBeNull();
   });
 });
+
+describe("App stale board", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // A session-record card, the shape whose corner X hides.
+  const recordCard = (itemID: string) =>
+    boardItem(itemID, {
+      board: {
+        ...boardViewOf({ item_id: itemID } as BoardItem),
+        question_channel: "pane",
+        question_kind: "closer",
+        activity: "busy",
+      },
+    });
+
+  it("drops a card the store already closed when its X is clicked", async () => {
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/board")) {
+          reads += 1;
+          return new Response(JSON.stringify(reads === 1 ? [recordCard("gone")] : []), { status: 200 });
+        }
+        if (u.endsWith("/hide")) {
+          return new Response(JSON.stringify({ error: { code: "ITEM_NOT_OPEN" } }), { status: 409 });
+        }
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("[data-corner-x]")).not.toBeNull());
+    fireEvent.click(container.querySelector("[data-corner-x]")!);
+
+    await waitFor(() => expect(container.querySelector("li.item")).toBeNull());
+    expect(reads).toBe(2);
+    expect(container.textContent).toContain("no longer open");
+  });
+
+  it("keeps the card and names the failure when the hide fails for another reason", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/board")) return new Response(JSON.stringify([recordCard("kept")]), { status: 200 });
+        if (u.endsWith("/hide")) return new Response("boom", { status: 500 });
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("[data-corner-x]")).not.toBeNull());
+    fireEvent.click(container.querySelector("[data-corner-x]")!);
+
+    await waitFor(() => expect(container.textContent).toContain("Hide failed - HTTP 500 - boom"));
+    expect(container.querySelector("li.item")).not.toBeNull();
+  });
+});

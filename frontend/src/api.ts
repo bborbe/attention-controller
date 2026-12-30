@@ -10,7 +10,29 @@ export const ATTENTION_STREAM_URL = "/api/1.0/attention/stream";
 // under `board` (jump target, navigation line, uncovered marker, timeline).
 // Distinct from fetchItems (GET /attention), which returns only the open items
 // an arm should act on.
-export async function fetchBoard(signal?: AbortSignal): Promise<BoardItem[]> {
+//
+// The read is abandoned after BOARD_READ_TIMEOUT_MS, headers and body together:
+// the board loader keeps one read in flight, so a read that never settled would
+// hold back every later one and freeze the board on its last state.
+export const BOARD_READ_TIMEOUT_MS = 30000;
+
+export async function fetchBoard(): Promise<BoardItem[]> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`GET ${BOARD_URL} timed out after ${BOARD_READ_TIMEOUT_MS / 1000}s`));
+      controller.abort();
+    }, BOARD_READ_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([readBoard(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readBoard(signal: AbortSignal): Promise<BoardItem[]> {
   const response = await fetch(BOARD_URL, { signal });
   if (!response.ok) {
     throw new Error(`GET ${BOARD_URL} failed: ${response.status}`);
