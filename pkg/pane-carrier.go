@@ -1356,9 +1356,11 @@ func (c *paneCarrier) resolveDeliveryPane(
 
 // parkedSessionFor returns the interactive session parked on sessionID when
 // the registry and the transcript both prove it: the writer's lookup proves
-// exactly one record naming parkedJobId == sessionID, an alive process and a
-// matching start time; the parked session's transcript ends with a
-// `continued-in` to sessionID and has no later events.
+// exactly one parked record for sessionID's background job (its jobId resolved
+// from the session's registry record, or a short parkedJobId prefix of
+// sessionID), an alive process and a matching start time; the parked session's
+// transcript chain is clear and ends at sessionID with a `continued-in` and no
+// later events.
 func (c *paneCarrier) parkedSessionFor(
 	ctx context.Context,
 	sessionID string,
