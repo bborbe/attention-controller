@@ -832,4 +832,89 @@ var _ = Describe("transcript continuation proof", func() {
 			)).To(BeFalse())
 		})
 	})
+
+	Describe("AtPromptAcrossContinuation", func() {
+		// A transcript whose last turn-boundary record is a turn end: the
+		// session is sitting at its prompt.
+		atPromptContent := `{"type":"assistant","timestamp":"2026-12-29T11:24:00Z"}` + "\n" +
+			`{"type":"system","subtype":"turn_duration","timestamp":"2026-12-29T11:24:01Z"}` + "\n"
+		// A transcript whose last turn-boundary record is turn activity: the
+		// session is mid-turn when it continues.
+		midTurnContent := `{"type":"user","timestamp":"2026-12-29T11:24:00Z"}` + "\n"
+
+		It("reads the newest transcript when the old one ends with continued-in", func() {
+			writeTranscript(root, asker, midTurnContent+continuationLine(t0, asker, cont))
+			writeTranscript(root, cont, atPromptContent)
+
+			// The old transcript alone reads mid-turn: the bug this read closes.
+			Expect(reader.AtPrompt(asker)).To(BeFalse())
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeTrue())
+		})
+
+		It("reads the newest transcript of a chain of several continuations", func() {
+			writeTranscript(root, asker, midTurnContent+continuationLine(t0, asker, cont))
+			writeTranscript(
+				root,
+				cont,
+				midTurnContent+continuationLine(t0.Add(time.Minute), cont, cont2),
+			)
+			writeTranscript(root, cont2, atPromptContent)
+
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeTrue())
+		})
+
+		It("is false when the newest transcript is mid-turn", func() {
+			writeTranscript(root, asker, atPromptContent+continuationLine(t0, asker, cont))
+			writeTranscript(root, cont, midTurnContent)
+
+			// The old transcript alone would read at-prompt: never decide from it.
+			Expect(reader.AtPrompt(asker)).To(BeTrue())
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeFalse())
+		})
+
+		It("refuses on an unclear chain: a continuation loop", func() {
+			writeTranscript(root, asker, midTurnContent+continuationLine(t0, asker, cont))
+			writeTranscript(
+				root,
+				cont,
+				atPromptContent+continuationLine(t0.Add(time.Minute), cont, asker),
+			)
+
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeFalse())
+		})
+
+		It("refuses on an unclear chain: several successors are named", func() {
+			writeTranscript(
+				root,
+				asker,
+				midTurnContent+continuationLine(t0, asker, cont)+
+					continuationLine(t0.Add(time.Minute), asker, cont2),
+			)
+			writeTranscript(root, cont, atPromptContent)
+			writeTranscript(root, cont2, atPromptContent)
+
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeFalse())
+		})
+
+		It("refuses on an unclear chain: the continued transcript is unreadable", func() {
+			writeTranscript(root, asker, midTurnContent+continuationLine(t0, asker, cont))
+			// cont's transcript is missing.
+
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeFalse())
+		})
+
+		It("keeps the single-transcript behaviour for a session that never continued", func() {
+			writeTranscript(root, asker, atPromptContent)
+			Expect(reader.AtPromptAcrossContinuation(asker)).To(BeTrue())
+
+			writeTranscript(root, cont, midTurnContent)
+			Expect(reader.AtPromptAcrossContinuation(cont)).To(BeFalse())
+		})
+
+		It("is false for an absent session", func() {
+			Expect(reader.AtPromptAcrossContinuation(
+				"99999999-9999-9999-9999-999999999999",
+			)).To(BeFalse())
+		})
+	})
 })

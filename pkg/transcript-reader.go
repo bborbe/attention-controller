@@ -1367,7 +1367,12 @@ func (r *transcriptReader) AtPrompt(sessionID string) bool {
 // turnBoundaryTail reads the last transcriptReaderTurnEndTailBytes of the
 // session's transcript for the turn-boundary checks.
 func (r *transcriptReader) turnBoundaryTail(sessionID string) ([]byte, bool, bool) {
-	path := r.Path(sessionID)
+	return turnBoundaryTailAtPath(r.Path(sessionID))
+}
+
+// turnBoundaryTailAtPath reads the last transcriptReaderTurnEndTailBytes of
+// the transcript file at path for the turn-boundary checks.
+func turnBoundaryTailAtPath(path string) ([]byte, bool, bool) {
 	if path == "" {
 		return nil, false, false
 	}

@@ -1435,7 +1435,7 @@ func (c *paneCarrier) parkedDeliveryPane(
 	if state != ParkedSessionFound {
 		return "", 0, "", false
 	}
-	if !c.transcripts.AtPrompt(delivery.SessionID) {
+	if !atPromptAcrossContinuation(c.transcripts, delivery.SessionID) {
 		return DeliveryRetry, 0,
 			"session " + shortID(delivery.SessionID) +
 				" is mid-turn (the live transcript has no turn end after its last activity) — no keystroke sent", true

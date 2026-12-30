@@ -387,7 +387,7 @@ func (c *paneCarrier) dtachStateGuard(
 	case "idle":
 		return "", ""
 	case "shell":
-		if !c.transcripts.AtPrompt(sessionID) {
+		if !atPromptAcrossContinuation(c.transcripts, sessionID) {
 			return DeliveryRetry, "dtach session " + short +
 				" is mid-turn (the transcript has no turn end after its last activity) — " +
 				"no socket write sent"

@@ -126,6 +126,47 @@ func holdsLineAcrossContinuation(
 	return reader.HoldsLine(sessionID, line, since)
 }
 
+// continuationPromptReader is the optional at-prompt read the delivery proof
+// uses: the at-prompt state of the NEWEST transcript in the asker's
+// continuation chain. It is separate from TranscriptReader so callers outside
+// the delivery proof keep the unchanged single-transcript AtPrompt, and so
+// test fakes that do not implement it fall back to AtPrompt.
+type continuationPromptReader interface {
+	// AtPromptAcrossContinuation reports whether the NEWEST transcript in the
+	// session's continuation chain proves it is sitting at its prompt. A chain
+	// that cannot be followed unambiguously refuses (false): the delivery is
+	// then retried rather than decided from a transcript that may not be the
+	// live one.
+	AtPromptAcrossContinuation(sessionID string) bool
+}
+
+// AtPromptAcrossContinuation implements continuationPromptReader: the
+// at-prompt state of the newest transcript in the session's continuation
+// chain. A session that never continued reads its own transcript, exactly as
+// AtPrompt does.
+func (r *transcriptReader) AtPromptAcrossContinuation(sessionID string) bool {
+	chain := r.continuationChain(sessionID)
+	if !chain.Clear || len(chain.Segments) == 0 {
+		return false
+	}
+	seg := chain.Segments[len(chain.Segments)-1]
+	tail, midFile, ok := turnBoundaryTailAtPath(seg.Path)
+	if !ok {
+		return false
+	}
+	return transcriptTailAtPrompt(tail, midFile)
+}
+
+// atPromptAcrossContinuation is the delivery proof's at-prompt read: it uses
+// the continuation-aware reader when the reader implements it and falls back
+// to AtPrompt for a reader that does not (test fakes).
+func atPromptAcrossContinuation(reader TranscriptReader, sessionID string) bool {
+	if r, ok := reader.(continuationPromptReader); ok {
+		return r.AtPromptAcrossContinuation(sessionID)
+	}
+	return reader.AtPrompt(sessionID)
+}
+
 // transcriptMarkFor returns the byte mark of the newest transcript in the
 // chain, with the session id of the file it was read from.
 func transcriptMarkFor(reader TranscriptReader, sessionID string) transcriptProofMark {
