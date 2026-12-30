@@ -289,6 +289,19 @@ An `AskUserQuestion` card for a live tab session whose dtach socket has no WezTe
 
 **A held card never disappears silently.** A held card whose prompt ends (the hook close event) closes with `close_reason: gate_ended`; one whose park never registers within its bound (the item's `expires_at`, the wrapper's park timeout) closes with `close_reason: gate_never_registered`. Held cards are kept past expiry for that close rather than pruned, and the question reconciler skips them while they are held.
 
+## Messages to a tab go through the session inbox
+
+Every message for a live tab session (a board answer, a gate line, a wake line, a compact command) is posted to the session inbox of claude-wrapper (`POST /api/1.0/sessions/{id}/inbox`, `pkg/inbox-carrier.go`). The controller types no message itself. claude-wrapper delivers one at a time, leaves a draft and an open menu alone, and proves each message from the session's transcript (`bborbe/claude-supervisor` `docs/inbox.md` § Tab sessions).
+
+- **Verdicts.** A board answer and a slash command are `ok` once the session has them, `busy` while they wait. A wake or gate line is `ok` once the inbox has accepted it, because nobody asks about it again. `unproven` is reported as an uncertain delivery and is not sent again.
+- **Repeats.** An answer carries its `answer_id`, so asking again returns the same item. It waits at most 5 minutes in the inbox and is posted again while its card is open; a withdrawn answer is gone after that time.
+- **No fallback to typing.** When claude-wrapper does not answer, the message may have been accepted, so the attempt ends as `retry`.
+- **A continued session** is addressed by the id its conversation goes on under; one that was used again after its continuation stays addressed itself. Before an answer is posted, the inboxes of the other ids are read: an answer one of them has, or still holds, is not posted a second time. When the chain or one of these inboxes cannot be read completely, nothing is sent.
+- **Long answers.** The inbox takes 2,000 characters. A longer answer is shortened and names `attention-ask poll <card>`, which prints all of it.
+- **Menu keys** are still pressed by the menu arm. It takes the wrapper's typing turn for that time, so no message is typed between two keys.
+
+The sections below on typed lines, joined lines and the dtach socket route describe `pkg/pane-carrier.go`. It still finds a session's pane, reads its composer and serves the menu arm, but it no longer types messages.
+
 ## The dtach socket delivery route
 
 A dtach-wrapped session has no WezTerm pane to type into: the claude process runs on the dtach pty, and when the session is attached from a terminal that is not WezTerm (Ghostty) even the wrapper's session→pane resolver returns no pane. When pane resolution fails with `no pane on <tty> for session <sid>` and a dtach socket resolves (session registry pid → parent `dtach` server argv), the pane carrier delivers through the socket instead of refusing.

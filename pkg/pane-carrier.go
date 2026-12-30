@@ -104,6 +104,8 @@ type PaneDelivery struct {
 	// verdict can tell a permission gate (which resolves when its turn ends)
 	// from a question (whose answer is genuinely undelivered).
 	AnswerMechanism AnswerMechanism
+	// InboxItemID is the session inbox's item for this delivery, or "".
+	InboxItemID string
 	// PendingLine is the exact line already typed into the pane, or "".
 	PendingLine string
 	// PendingAt is the transcript byte mark taken before that line was typed.
@@ -250,7 +252,7 @@ type PaneLocator interface {
 	// AcquireTyping takes the session's typing turn, shared with TypeIntoPane.
 	// It reports false while another delivery holds it. A caller that writes keys
 	// itself holds the turn until its last key is sent.
-	AcquireTyping(sessionID string) (release func(), ok bool)
+	AcquireTyping(ctx context.Context, sessionID string) (release func(), ok bool)
 }
 
 // ObserveDeliveryComposer resolves the delivery's target and reads its composer
@@ -304,7 +306,7 @@ func (c *paneCarrier) SessionPane(
 // pane, so they must share one turn. A chain that could not be followed
 // unambiguously keeps the session's own id — an unclear chain never merges two
 // conversations into one turn.
-func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
+func (c *paneCarrier) AcquireTyping(_ context.Context, sessionID string) (func(), bool) {
 	return c.typing.tryAcquire(c.typingKey(sessionID))
 }
 
@@ -314,6 +316,27 @@ func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
 func (c *paneCarrier) typingKey(sessionID string) string {
 	key, _ := c.continuationLockKey(sessionID)
 	return key
+}
+
+// Continuation follows a session that was continued under new ids. ids is the whole
+// chain, sessionID first. current is the id the conversation goes on under: a session
+// that was used again after its continuation is current itself. clear is false when
+// the chain could not be read completely.
+func (c *paneCarrier) Continuation(sessionID string) (ids []string, current string, clear bool) {
+	chains, ok := c.transcripts.(continuationChainReader)
+	ends, endsOK := c.transcripts.(continuationEndReader)
+	if !ok || !endsOK {
+		return []string{sessionID}, sessionID, true
+	}
+	chain := chains.ContinuationChain(sessionID)
+	current = sessionID
+	for _, segment := range chain.Segments {
+		if len(ids) > 0 && current == ids[len(ids)-1] && ends.ContinuationEndsAt(current, segment.SessionID) {
+			current = segment.SessionID
+		}
+		ids = append(ids, segment.SessionID)
+	}
+	return ids, current, chain.Clear
 }
 
 // continuationLockKey resolves the session id the typing turn and the parked
@@ -356,7 +379,7 @@ func NewPaneCarrier(
 	transcripts TranscriptReader,
 	intents SubmitIntentStore,
 	typedLines PaneTypedLineStore,
-) PaneCarrierAndLocator {
+) TabCarrier {
 	return &paneCarrier{
 		writer:             writer,
 		transcripts:        transcripts,
@@ -515,7 +538,7 @@ func (c *paneCarrier) TypeIntoPane(
 	// leaves the caller's entry exactly as it was. The turn is keyed on the
 	// newest id of the asker's continuation chain, so the old id and the new id
 	// of a continued session share it.
-	release, ok := c.AcquireTyping(delivery.SessionID)
+	release, ok := c.AcquireTyping(ctx, delivery.SessionID)
 	if !ok {
 		glog.V(2).Infof(
 			"carrier=type-into-pane item=%s session=%s verdict=%s",

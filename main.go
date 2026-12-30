@@ -1593,11 +1593,10 @@ func (a *application) addAttentionWatcherJobs(
 	// Two writers would be two subprocess paths whose failure semantics could
 	// drift — the same reason the pane lister is built once above.
 	writer := pkg.NewWrapperPaneTextWriter(panes)
-	carrier := pkg.NewPaneCarrier(
+	carrier := pkg.NewInboxCarrier(
+		pkg.NewSessionInbox(a.AttentionWrapperURL),
+		pkg.NewPaneCarrier(writer, pkg.NewTranscriptReader(transcriptRoot), store, store),
 		writer,
-		pkg.NewTranscriptReader(transcriptRoot),
-		store,
-		store,
 	)
 	// One store sink, two consumers: the ingest job forwards hook events and the
 	// hold-release arm posts an expired gate. A second sink would be a second

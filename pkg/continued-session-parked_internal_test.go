@@ -522,6 +522,50 @@ var _ = Describe("a failed parked-session lookup", func() {
 	})
 })
 
+var _ = Describe("Continuation", func() {
+	const (
+		first  = "aaaaaaaa-1111-4222-8333-444444444444"
+		second = "bbbbbbbb-1111-4222-8333-444444444444"
+	)
+
+	var root string
+
+	write := func(sessionID string, content string) {
+		dir := filepath.Join(root, "project")
+		Expect(os.MkdirAll(dir, 0o750)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, sessionID+".jsonl"), []byte(content), 0o600)).To(Succeed())
+	}
+	const (
+		turn      = `{"type":"user","timestamp":"2026-12-29T10:00:00Z","message":{"role":"user","content":"hi"}}` + "\n"
+		later     = `{"type":"user","timestamp":"2026-12-29T12:00:00Z","message":{"role":"user","content":"back"}}` + "\n"
+		continued = `{"type":"continued-in","timestamp":"2026-12-29T11:00:00Z","sessionId":"` + first +
+			`","continuedInSessionId":"` + second + `"}` + "\n"
+	)
+
+	BeforeEach(func() { root = GinkgoT().TempDir() })
+
+	DescribeTable("names the id the conversation goes on under",
+		func(firstContent string, hasSecond bool, ids []string, current string, clear bool) {
+			if firstContent != "" {
+				write(first, firstContent)
+			}
+			if hasSecond {
+				write(second, turn)
+			}
+			carrier := NewPaneCarrier(&fakePaneWriter{}, NewTranscriptReader(root), nil, nil)
+			gotIDs, gotCurrent, gotClear := carrier.Continuation(first)
+			Expect(gotIDs).To(Equal(ids))
+			Expect(gotCurrent).To(Equal(current))
+			Expect(gotClear).To(Equal(clear))
+		},
+		Entry("not continued", turn, false, []string{first}, first, true),
+		Entry("no transcript yet", "", false, []string{first}, first, true),
+		Entry("continued", turn+continued, true, []string{first, second}, second, true),
+		Entry("used again after its continuation", turn+continued+later, true, []string{first, second}, first, true),
+		Entry("the successor has no transcript", turn+continued, false, []string{first}, first, false),
+	)
+})
+
 var _ = Describe("ParkedSessionFor", func() {
 	const (
 		newID = "bbbbbbbb-1111-4222-8333-444444444444"

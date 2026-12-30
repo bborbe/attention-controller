@@ -267,6 +267,10 @@ Every call between claude-supervisor and attention-controller is an HTTP route w
 | GET | /api/1.0/sessions/{sessionID}/pane | attention-controller → claude-supervisor | Resolve the session's WezTerm pane (dtach-aware) |
 | POST | /api/1.0/sessions/{sessionID}/answer | attention-controller → claude-supervisor | Deliver an answer |
 | POST | /api/1.0/sessions/{sessionID}/message | attention-controller → claude-supervisor | Post a turn |
+| GET | /api/1.0/sessions/{sessionID}/inbox | attention-controller → claude-supervisor | Read what became of a tab session's messages |
+| POST | /api/1.0/sessions/{sessionID}/inbox | attention-controller → claude-supervisor | Hand a message to a tab session |
+| POST | /api/1.0/sessions/{sessionID}/typing-turn | attention-controller → claude-supervisor | Take the session's lock before menu keys |
+| DELETE | /api/1.0/sessions/{sessionID}/typing-turn/{turnID} | attention-controller → claude-supervisor | Return that lock |
 | GET | /api/1.0/sweep/subjects | attention-controller → claude-supervisor | List sweep subjects |
 | GET | /api/1.0/sweep/verdict | attention-controller → claude-supervisor | Read a gate verdict |
 | POST | /api/1.0/sweep/wake | attention-controller → claude-supervisor | Wake a subject's manager (the Go wake; replaces the deleted `manager-wake.py`) |
