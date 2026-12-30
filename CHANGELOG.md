@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.189.2
 
 - fix: **a fleet-rung refusal whose manager delivery fails is held instead of posted as an operator card.** `refuseAndRoute` treated a failed delivery (`unknown`, `refused`, `no-address`) as a fall-through and let the card post; the window 2026-12-23→12-30 left 17 such cards. It now writes the `.asked.json` carrier (so the question is recorded as asked), queues a retry in the manager's session inbox (`POST /api/1.0/sessions/{id}/inbox`, `answer_id` = the dedup key, expiry one round) so claude-wrapper delivers it when the session can take it, and returns 2 so the card is not posted in the same run. `managerFirstInputs` resolves an unresolvable keeper tier (including a worker whose vault cannot be resolved) to the fleet rung instead of `manager-unknown`, and `fleetState` uses the `CLAUDE_WRAPPER_BIN` binary. Tests: `cmd/attention-ask/post_manager_first_test.go` (`holds the question instead of posting when delivery is unknown`, `holds a LAPSED fleet-rung refusal for the next round instead of posting`, `resolves an unknown keeper tier to the fleet rung and routes to the live fleet manager` — all fail before the fix).
 
