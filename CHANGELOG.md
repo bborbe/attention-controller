@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.188.3
 
 - fix: **the hourly sweep-gate classifier reads the previous `deferred` bit from its own last tick instead of the shared snapshot a manager round overwrites, so a due `defer_date` still emits `defer due`.** `SweepGateGoClassifier.classify` diffed against `<subject>.snapshot.json`, which claude-wrapper's `manager-predispatch` rewrites on every round with `deferred` computed at the round's instant: a row whose `defer_date` came due between the classifier's tick and the manager's wake was already `deferred=false` in `prev`, so `prev=false → cur=false` and no `defer due` event fired (2026-12-29 trading-strategy-factory: 13 deferred rows at 17:02:26Z, 11 at 18:08:47Z with `events=[]`). The classifier now persists its own last-seen per-row `deferred` map (`SweepGateClassifierDeferredPath` → `<slug>.classifier-deferred.json`, `SweepGateLoadClassifierDeferred`/`SweepGateSaveClassifierDeferred`) and overlays it on `prev` before `SweepGateClassifyDiff` (`sweepGateWithClassifierDeferred`); a row the classifier state does not know keeps the shared snapshot's bit, and a fail-open tick leaves the classifier state untouched. Tests: `pkg/sweep-gate-classify_internal_test.go` (the 2026-12-29 sequence: 17:02:26Z tick sees `deferred=true`, the shared snapshot is overwritten `deferred=false`, the 18:08:47Z tick still emits `defer due: Deferred Row`; fallback to the shared snapshot for an unknown row). Task: f967b735-682b-4bf0-939f-562bcecab4a5
 ## v0.188.2
