@@ -183,8 +183,10 @@ func sweepGateIsDeferred(now time.Time, raw string) bool {
 }
 
 var (
-	sweepGateDeferDateRe       = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})`)
-	sweepGateDeferDayRe        = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:[T ]00:00(?::00(?:\.0+)?)?Z)?$`)
+	sweepGateDeferDateRe = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})`)
+	sweepGateDeferDayRe  = regexp.MustCompile(
+		`^\d{4}-\d{2}-\d{2}(?:[T ]00:00(?::00(?:\.0+)?)?Z)?$`,
+	)
 	sweepGateDeferLocalLayouts = []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"}
 )
 
@@ -314,6 +316,102 @@ func SweepGateSaveSnapshot(
 	return nil
 }
 
+// SweepGateClassifierDeferredPath is the classifier-owned last-seen deferred state
+// for one subject.
+//
+// ⚠️ It is deliberately a separate file from the shared <slug>.snapshot.json:
+// claude-wrapper's manager round overwrites that snapshot on every round with
+// `deferred` computed at the round's instant, so a row crossing from deferred to
+// due between ticks would be erased from the shared snapshot before the hourly
+// pass reads it. The classifier's own last-seen bit is what the `defer due`
+// transition compares against.
+func SweepGateClassifierDeferredPath(stateDir, subject string) string {
+	return filepath.Join(stateDir, sweepGateSlug(subject)+".classifier-deferred.json")
+}
+
+// sweepGateClassifierDeferred is the classifier-owned per-row deferred state one
+// tick writes and the next tick reads.
+type sweepGateClassifierDeferred struct {
+	RecordedAt string          `json:"recorded_at"`
+	Deferred   map[string]bool `json:"deferred"`
+}
+
+// SweepGateLoadClassifierDeferred reads the classifier-owned deferred map, or nil
+// when the file is absent or unusable.
+func SweepGateLoadClassifierDeferred(path string) map[string]bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var state sweepGateClassifierDeferred
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil
+	}
+	if state.Deferred == nil {
+		return nil
+	}
+	return state.Deferred
+}
+
+// SweepGateSaveClassifierDeferred writes the classifier-owned deferred map
+// atomically.
+func SweepGateSaveClassifierDeferred(
+	path string,
+	deferred map[string]bool,
+	now libtime.DateTime,
+) error {
+	if deferred == nil {
+		deferred = map[string]bool{}
+	}
+	payload, err := json.MarshalIndent(sweepGateClassifierDeferred{
+		RecordedAt: now.String(),
+		Deferred:   deferred,
+	}, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// sweepGateWithClassifierDeferred returns a copy of the previous rows with each
+// row's Deferred taken from the classifier-owned last-seen state when it has one.
+//
+// ⚠️ A row the classifier state does not know (first tick after the file
+// appeared, or a row new to the tracked set) keeps the shared snapshot's bit.
+func sweepGateWithClassifierDeferred(
+	prev map[string]sweepGateSnapshotTask,
+	classifierDeferred map[string]bool,
+) map[string]sweepGateSnapshotTask {
+	if len(classifierDeferred) == 0 {
+		return prev
+	}
+	out := make(map[string]sweepGateSnapshotTask, len(prev))
+	for name, row := range prev {
+		if deferred, ok := classifierDeferred[name]; ok {
+			row.Deferred = deferred
+		}
+		out[name] = row
+	}
+	return out
+}
+
+// sweepGateDeferredOf extracts each row's deferred bit for the classifier-owned
+// state the next tick reads.
+func sweepGateDeferredOf(tasks map[string]sweepGateSnapshotTask) map[string]bool {
+	out := make(map[string]bool, len(tasks))
+	for name, task := range tasks {
+		out[name] = task.Deferred
+	}
+	return out
+}
+
 // SweepGateGoClassifier classifies a change-wake in-process, replacing the script
 // spawn.
 //
@@ -396,6 +494,12 @@ func (c *SweepGateGoClassifier) classify(
 ) (SweepGateClassifyResult, error) {
 	path := SweepGateSnapshotPath(stateDir, subject)
 	prev := SweepGateLoadSnapshot(path)
+	deferredPath := SweepGateClassifierDeferredPath(stateDir, subject)
+	// ⚠️ The shared snapshot is overwritten by claude-wrapper's manager round on
+	// every round with `deferred` computed at the round's instant, so prev.Deferred
+	// read from it can already be false for a row that came due since the last
+	// classifier tick. The classifier's own last-seen bit is the baseline.
+	classifierDeferred := SweepGateLoadClassifierDeferred(deferredPath)
 	now := c.now.Now().Time()
 
 	if reason := SweepGateFailOpenReason(gateVerdict); reason != "" {
@@ -415,12 +519,21 @@ func (c *SweepGateGoClassifier) classify(
 	}
 	var events []string
 	if prev != nil {
-		events = SweepGateClassifyDiff(prev.Tasks, current)
+		events = SweepGateClassifyDiff(
+			sweepGateWithClassifierDeferred(prev.Tasks, classifierDeferred), current,
+		)
 	}
 	if err := SweepGateSaveSnapshot(
 		path, current, "", events, libtime.DateTime(now),
 	); err != nil {
 		return SweepGateClassifyResult{}, errors.Wrap(ctx, err, "save snapshot failed")
+	}
+	if err := SweepGateSaveClassifierDeferred(
+		deferredPath, sweepGateDeferredOf(current), libtime.DateTime(now),
+	); err != nil {
+		return SweepGateClassifyResult{}, errors.Wrap(
+			ctx, err, "save classifier deferred state failed",
+		)
 	}
 	// A clean run clears a recorded crash, so a recurrence notifies again.
 	c.clearErrorMarker(stateDir)

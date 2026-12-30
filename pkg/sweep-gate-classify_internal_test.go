@@ -91,12 +91,32 @@ var _ = Describe("sweep gate classifier", func() {
 
 		It("emits defer due when a row crosses from deferred to due", func() {
 			prev := map[string]sweepGateSnapshotTask{
-				"Due":   {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: true},
-				"Stays": {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: true},
+				"Due": {
+					Status:   "in_progress",
+					Phase:    "execution",
+					Liveness: "live",
+					Deferred: true,
+				},
+				"Stays": {
+					Status:   "in_progress",
+					Phase:    "execution",
+					Liveness: "live",
+					Deferred: true,
+				},
 			}
 			cur := map[string]sweepGateSnapshotTask{
-				"Due":   {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: false},
-				"Stays": {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: true},
+				"Due": {
+					Status:   "in_progress",
+					Phase:    "execution",
+					Liveness: "live",
+					Deferred: false,
+				},
+				"Stays": {
+					Status:   "in_progress",
+					Phase:    "execution",
+					Liveness: "live",
+					Deferred: true,
+				},
 			}
 			Expect(SweepGateClassifyDiff(prev, cur)).To(Equal([]string{"defer due: Due"}))
 		})
@@ -368,7 +388,12 @@ var _ = Describe("sweep gate classifier", func() {
 			state := filepath.Join(root, "state")
 			path := SweepGateSnapshotPath(state, sweepGateEquivSubject)
 			Expect(SweepGateSaveSnapshot(path, map[string]sweepGateSnapshotTask{
-				"Kept": {Status: "in_progress", Phase: "execution", Liveness: "none", Bucket: "orphaned"},
+				"Kept": {
+					Status:   "in_progress",
+					Phase:    "execution",
+					Liveness: "none",
+					Bucket:   "orphaned",
+				},
 			}, "", nil, libtime.NewCurrentDateTime().Now())).To(Succeed())
 
 			classifier := NewSweepGateGoClassifier(
@@ -398,5 +423,91 @@ var _ = Describe("sweep gate classifier", func() {
 			Expect(err).To(BeNil())
 			Expect(string(raw)).To(ContainSubstring(`"bucket": "ready"`))
 		})
+	})
+
+	Describe("defer due across a manager-round snapshot overwrite", func() {
+		It(
+			"emits defer due when the shared snapshot was rewritten deferred=false between ticks",
+			func() {
+				// 2026-12-29 sequence: the 17:02:26Z tick saw the row deferred=true;
+				// claude-wrapper's manager round then rewrote the shared snapshot with
+				// deferred=false before the 18:08:47Z hourly tick; the classifier's own
+				// last-seen bit must still report the crossing.
+				ctx := context.Background()
+				root := GinkgoT().TempDir()
+				vault := filepath.Join(root, "vault")
+				heartbeatDir := filepath.Join(root, "heartbeat")
+				Expect(os.MkdirAll(heartbeatDir, 0o750)).To(Succeed())
+				state := filepath.Join(root, "state")
+
+				now := time.Date(2026, 12, 29, 17, 2, 26, 0, time.UTC)
+				clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+					return libtime.DateTime(now)
+				})
+				tasks := []sweepGateEquivTask{
+					{Name: "Deferred Row", Status: "in_progress", Phase: "execution"},
+				}
+				Expect(sweepGateEquivWriteVault(vault, tasks, now)).To(Succeed())
+				client := sweepGateEquivClient(vault, tasks, now)
+				// The defer_date is still ahead at the 17:02:26Z tick and due by the
+				// 18:08:47Z tick.
+				client.tasks[0].DeferDateRaw = "2026-12-29T17:30:00Z"
+
+				classifier := NewSweepGateGoClassifier(client, nil, clock).
+					WithGateFeed(sweepGateFakeFeed{}).WithDirs("", heartbeatDir)
+
+				first, err := classifier.Classify(
+					ctx, sweepGateEquivSubject, "private-personal", "", state,
+				)
+				Expect(err).To(BeNil())
+				Expect(first.Output).To(BeEmpty())
+
+				snapshotPath := SweepGateSnapshotPath(state, sweepGateEquivSubject)
+				prev := SweepGateLoadSnapshot(snapshotPath)
+				Expect(prev).NotTo(BeNil())
+				Expect(prev.Tasks["Deferred Row"].Deferred).To(BeTrue())
+
+				// The manager round's manager-predispatch overwrites the shared snapshot
+				// with deferred=false at its own instant.
+				overwritten := prev.Tasks
+				row := overwritten["Deferred Row"]
+				row.Deferred = false
+				overwritten["Deferred Row"] = row
+				Expect(SweepGateSaveSnapshot(
+					snapshotPath, overwritten, "", nil, libtime.DateTime(now),
+				)).To(Succeed())
+
+				now = time.Date(2026, 12, 29, 18, 8, 47, 0, time.UTC)
+				// Keep the page fresh so the idle-stuck rule stays quiet and the
+				// assertion isolates the defer due event.
+				client.tasks[0].UpdatedAt = now.Format(time.RFC3339)
+				second, err := classifier.Classify(
+					ctx, sweepGateEquivSubject, "private-personal", "", state,
+				)
+				Expect(err).To(BeNil())
+				Expect(second.ExitCode).To(Equal(sweepGateClassifyActionableCode))
+				Expect(second.Output).To(Equal("defer due: Deferred Row"))
+
+				// The classifier's own state now records the due row.
+				Expect(SweepGateLoadClassifierDeferred(
+					SweepGateClassifierDeferredPath(state, sweepGateEquivSubject),
+				)).To(HaveKeyWithValue("Deferred Row", false))
+			},
+		)
+
+		It(
+			"falls back to the shared snapshot's bit for a row the classifier state does not know",
+			func() {
+				prev := map[string]sweepGateSnapshotTask{
+					"Known":   {Status: "in_progress", Deferred: false},
+					"Unknown": {Status: "in_progress", Deferred: true},
+				}
+				overlaid := sweepGateWithClassifierDeferred(prev, map[string]bool{"Known": true})
+				Expect(overlaid["Known"].Deferred).To(BeTrue())
+				Expect(overlaid["Unknown"].Deferred).To(BeTrue())
+				// The caller's map is not mutated.
+				Expect(prev["Known"].Deferred).To(BeFalse())
+			},
+		)
 	})
 })
