@@ -39,7 +39,8 @@ type recordCardInfo struct {
 // one is filtered out. A plain item with no session — a cron card — is kept
 // unchanged. A stale record's open question with no store card is omitted: it
 // can neither be answered nor hidden through the store, so it would sit on the
-// board until the record's retention pruned it.
+// board until the record's retention pruned it. A question the store closed as
+// a repeat of an answered ask is omitted too (recordQuestionRedundant).
 func recordBoardItems(
 	ctx context.Context,
 	store pkg.AttentionStore,
