@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.188.5
 
 - fix: **a question the store already closed as a repeat of an answered ask no longer sits on the board as a card nothing can remove.** The board builds a card from a session record's open question; the store closes such a repeat as `redundant_reraise` and the board read omits closed items, so the question came back with no item behind it. Its X and its answer both resolved to the closed item and were refused (2026-12-30: `Hide failed - HTTP 409 ITEM_NOT_OPEN`, and a page reload did not help). `recordBoardItems` now drops a record question with no store card whose newest item was closed as `redundant_reraise`; any other close reason, a new question and an unreadable history keep the card. The page also re-reads the board when a hide is refused with `ITEM_NOT_OPEN` or a close with 404/409, and abandons a board read after 30 s, because the loader keeps one read in flight. Tests: `pkg/handler/attention-board-record-ended_test.go`, `frontend/src/App.test.tsx`, `frontend/src/api.test.ts`.
 
