@@ -325,7 +325,7 @@ var _ = Describe("one delivery at a time per session", func() {
 				fakePaneWriter: base, boxes: map[int]*sharedComposer{7: boxA, 8: boxB},
 			})
 			var ok bool
-			release, ok = carrier.AcquireTyping(sessionA)
+			release, ok = carrier.AcquireTyping(ctx, sessionA)
 			Expect(ok).To(BeTrue())
 		})
 
@@ -358,10 +358,10 @@ var _ = Describe("one delivery at a time per session", func() {
 
 		It("keeps the turn of the next holder when a release runs twice", func() {
 			release()
-			_, ok := carrier.AcquireTyping(sessionA)
+			_, ok := carrier.AcquireTyping(ctx, sessionA)
 			Expect(ok).To(BeTrue())
 			release()
-			_, ok = carrier.AcquireTyping(sessionA)
+			_, ok = carrier.AcquireTyping(ctx, sessionA)
 			Expect(ok).To(BeFalse())
 		})
 	})

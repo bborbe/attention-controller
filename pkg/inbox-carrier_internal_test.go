@@ -103,20 +103,39 @@ func (w *inboxWrapper) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 	key, _ := body["answer_id"].(string)
+	text, _ := body["text"].(string)
 	index, held := w.keys[key]
 	if key == "" || !held || w.items[index].State == SessionInboxExpired {
-		index = len(w.items)
-		text, _ := body["text"].(string)
-		w.items = append(w.items, SessionInboxItem{
-			ID: fmt.Sprintf("item-%d", index+1), Text: text, State: SessionInboxAccepted,
-		})
-		w.keys[key] = index
+		if waiting, ok := w.acceptedCommand(text); ok {
+			// The real wrapper dedupes a slash command that still waits: two
+			// reloads queued behind one turn would run back to back for nothing.
+			index, held = waiting, true
+		} else {
+			index = len(w.items)
+			w.items = append(w.items, SessionInboxItem{
+				ID: fmt.Sprintf("item-%d", index+1), Text: text, State: SessionInboxAccepted,
+			})
+			w.keys[key] = index
+		}
 	}
 	if w.cutOff {
 		panic(http.ErrAbortHandler)
 	}
 	resp.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(resp).Encode(map[string]any{"item": w.items[index], "deduplicated": held})
+}
+
+// acceptedCommand returns the index of a waiting slash command with the same text.
+func (w *inboxWrapper) acceptedCommand(text string) (int, bool) {
+	if !strings.HasPrefix(text, "/") {
+		return 0, false
+	}
+	for index, item := range w.items {
+		if item.State == SessionInboxAccepted && item.Text == text {
+			return index, true
+		}
+	}
+	return 0, false
 }
 
 func (w *inboxWrapper) set(change func(w *inboxWrapper)) {
@@ -160,7 +179,7 @@ func (p inboxPanes) Continuation(sessionID string) ([]string, string, bool) {
 	return p.chain, p.current, !p.unclear
 }
 
-func (p inboxPanes) AcquireTyping(string) (func(), bool) {
+func (p inboxPanes) AcquireTyping(context.Context, string) (func(), bool) {
 	if *p.typing > 0 {
 		return nil, false
 	}
@@ -276,7 +295,7 @@ var _ = Describe("inbox carrier", func() {
 				Expect(verdict).To(Equal(DeliveryBusy))
 				Expect(reason).To(ContainSubstring("could not be read completely"))
 			}
-			_, ok := carrier.AcquireTyping(inboxCarrierSession)
+			_, ok := carrier.AcquireTyping(ctx, inboxCarrierSession)
 			Expect(ok).To(BeFalse())
 			Expect(typing).To(BeZero())
 			Expect(wrapper.bodies).To(BeEmpty())
@@ -292,10 +311,10 @@ var _ = Describe("inbox carrier", func() {
 		})
 
 		It("holds both locks until it is released", func() {
-			release, ok := carrier.AcquireTyping(inboxCarrierSession)
+			release, ok := carrier.AcquireTyping(ctx, inboxCarrierSession)
 			Expect(ok).To(BeTrue())
 			Expect(wrapper.turn).To(Equal("turn-60"))
-			_, ok = carrier.AcquireTyping(inboxCarrierSession)
+			_, ok = carrier.AcquireTyping(ctx, inboxCarrierSession)
 			Expect(ok).To(BeFalse())
 			release()
 			Expect(wrapper.turn).To(BeEmpty())
@@ -304,21 +323,21 @@ var _ = Describe("inbox carrier", func() {
 
 		It("is busy while the inbox types, and leaves no lock behind", func() {
 			wrapper.turn = "the inbox"
-			_, ok := carrier.AcquireTyping(inboxCarrierSession)
+			_, ok := carrier.AcquireTyping(ctx, inboxCarrierSession)
 			Expect(ok).To(BeFalse())
 			Expect(typing).To(BeZero())
 		})
 
 		It("is busy when claude-wrapper does not answer", func() {
 			carrier.inbox = NewSessionInbox("http://127.0.0.1:1")
-			_, ok := carrier.AcquireTyping(inboxCarrierSession)
+			_, ok := carrier.AcquireTyping(ctx, inboxCarrierSession)
 			Expect(ok).To(BeFalse())
 			Expect(typing).To(BeZero())
 		})
 
 		It("needs only the own lock for a session the inbox does not know", func() {
 			wrapper.status = http.StatusNotFound
-			release, ok := carrier.AcquireTyping(inboxCarrierSession)
+			release, ok := carrier.AcquireTyping(ctx, inboxCarrierSession)
 			Expect(ok).To(BeTrue())
 			release()
 			Expect(typing).To(BeZero())
@@ -393,40 +412,51 @@ var _ = Describe("inbox carrier", func() {
 		Expect(wrapper.texts()).To(Equal([]string{"attention gate: a", "attention gate: a"}))
 	})
 
-	It("finds a wake whose response was cut off", func() {
+	It("sends a wake again when its response was cut off — a repeated wake is better than a lost one", func() {
 		wrapper.set(func(w *inboxWrapper) { w.cutOff = true })
 		delivery := &PaneDelivery{SessionID: inboxCarrierSession}
 		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "attention gate: a", true)
 		Expect(verdict).To(Equal(DeliveryRetry))
 		wrapper.set(func(w *inboxWrapper) { w.cutOff = false })
-		// The wake job keeps only the line.
+		// The wake job keeps only the line; a bare line has no idempotency key, so it
+		// is sent again rather than matched against an older identical line.
 		verdict, _ = carrier.TypeIntoPane(ctx,
 			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "attention gate: a", true)
 		Expect(verdict).To(Equal(DeliveryOK))
-		Expect(wrapper.texts()).To(HaveLen(1))
+		Expect(wrapper.texts()).To(Equal([]string{"attention gate: a", "attention gate: a"}))
 	})
 
-	It("sends no second copy of a line whose inbox cannot be read", func() {
+	It("does not queue a waiting command twice when its response was cut off", func() {
 		wrapper.set(func(w *inboxWrapper) { w.cutOff = true })
 		delivery := &PaneDelivery{SessionID: inboxCarrierSession}
 		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "/compact", true)
 		Expect(verdict).To(Equal(DeliveryRetry))
+		wrapper.set(func(w *inboxWrapper) { w.cutOff = false })
+		verdict, _ = carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: inboxCarrierSession}, "/compact", true)
+		Expect(verdict).To(Equal(DeliveryBusy))
+		Expect(wrapper.texts()).To(Equal([]string{"/compact"}))
+	})
 
-		// The line may be in the inbox, but the inbox cannot be read: posting again
+	It("sends no second copy of a line whose inbox cannot be read", func() {
+		delivery := &PaneDelivery{SessionID: inboxCarrierSession}
+		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "/compact", true)
+		Expect(verdict).To(Equal(DeliveryBusy))
+		Expect(delivery.InboxItemID).To(Equal("item-1"))
+
+		// The line is in the inbox, but the inbox cannot be read: posting again
 		// would duplicate a queued command that has no answer_id.
-		wrapper.set(func(w *inboxWrapper) { w.cutOff = false; w.getStatus = http.StatusInternalServerError })
-		verdict, _ = carrier.TypeIntoPane(ctx,
-			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "/compact", true)
+		wrapper.set(func(w *inboxWrapper) { w.getStatus = http.StatusInternalServerError })
+		verdict, _ = carrier.TypeIntoPane(ctx, delivery, "/compact", true)
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Expect(wrapper.texts()).To(HaveLen(1))
 		Expect(wrapper.bodies).To(HaveLen(1))
 
 		// Readable again: the line already in the inbox is found, not posted again.
 		wrapper.set(func(w *inboxWrapper) { w.getStatus = 0 })
-		verdict, _ = carrier.TypeIntoPane(ctx,
-			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "/compact", true)
+		verdict, _ = carrier.TypeIntoPane(ctx, delivery, "/compact", true)
 		Expect(verdict).To(Equal(DeliveryBusy))
 		Expect(wrapper.texts()).To(HaveLen(1))
+		Expect(wrapper.bodies).To(HaveLen(1))
 	})
 
 	It("waits until a command has run", func() {

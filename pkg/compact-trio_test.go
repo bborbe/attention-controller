@@ -31,7 +31,9 @@ type trioCarrier struct {
 	queueing bool
 }
 
-func (c *trioCarrier) AcquireTyping(_ string) (func(), bool) { return func() {}, true }
+func (c *trioCarrier) AcquireTyping(_ context.Context, _ string) (func(), bool) {
+	return func() {}, true
+}
 
 func (c *trioCarrier) TypeIntoPane(
 	_ context.Context,

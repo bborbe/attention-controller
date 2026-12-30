@@ -79,7 +79,8 @@ const (
 
 	// CompactTrioRestarts bounds how many times a sequence that has sent NOTHING
 	// (or only `prepare-compact`) may restart after a wait ceiling. A sequence
-	// that has already compacted never restarts — see `overdue`.
+	// that has already compacted, or whose command still waits in the session
+	// inbox, never restarts — see `giveUp`.
 	CompactTrioRestarts = 3
 )
 
@@ -1375,6 +1376,8 @@ func (j *compactTrioJob) overdue(progress *compactTrioProgress) bool {
 // `prepare-compact`, may restart, bounded — that is the reference watcher's
 // documented cooldown cost (one extra prepare turn), and it is the only way a
 // session that was busy at the moment the card was approved ever makes progress.
+// A command still waiting in the session inbox ends the sequence instead: it cannot
+// be withdrawn, and restarting would send the sequence again while it may still run.
 func (j *compactTrioJob) giveUp(
 	ctx context.Context,
 	target compactTrioTarget,

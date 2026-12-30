@@ -703,7 +703,7 @@ func (j *menuAnswerJob) deliver(
 	// ⚠️ Taken before the pane is resolved and held for the whole key sequence,
 	// so no line can be typed between two keys. A busy session is not a retry:
 	// counting it would let another delivery use up the card's allowance.
-	release, ok := j.locator.AcquireTyping(sessionID)
+	release, ok := j.locator.AcquireTyping(ctx, sessionID)
 	if !ok {
 		glog.V(2).Infof(
 			"job=attention-watcher action=menu item=%s verdict=%s", item.ItemID, DeliveryBusy,

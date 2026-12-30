@@ -44,13 +44,13 @@ var _ = Describe("the typing turn of a continued session", func() {
 
 		carrier := &paneCarrier{transcripts: NewTranscriptReader(root)}
 
-		release, ok := carrier.AcquireTyping(oldID)
+		release, ok := carrier.AcquireTyping(context.Background(), oldID)
 		Expect(ok).To(BeTrue())
-		_, ok = carrier.AcquireTyping(newID)
+		_, ok = carrier.AcquireTyping(context.Background(), newID)
 		Expect(ok).To(BeFalse(),
 			"a delivery on the new id must not type into the pane while the old id holds the turn")
 		release()
-		_, ok = carrier.AcquireTyping(newID)
+		_, ok = carrier.AcquireTyping(context.Background(), newID)
 		Expect(ok).To(BeTrue(), "the new id takes the turn once the old id released it")
 	})
 
@@ -64,9 +64,9 @@ var _ = Describe("the typing turn of a continued session", func() {
 
 		carrier := &paneCarrier{transcripts: NewTranscriptReader(root)}
 
-		release, ok := carrier.AcquireTyping(oldID)
+		release, ok := carrier.AcquireTyping(context.Background(), oldID)
 		Expect(ok).To(BeTrue())
-		_, ok = carrier.AcquireTyping(newID)
+		_, ok = carrier.AcquireTyping(context.Background(), newID)
 		Expect(ok).To(BeTrue(),
 			"an unclear chain never merges two conversations into one typing turn")
 		release()

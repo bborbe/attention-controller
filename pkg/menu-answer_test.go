@@ -118,7 +118,7 @@ type fakeLocator struct {
 	released int
 }
 
-func (l *fakeLocator) AcquireTyping(_ string) (func(), bool) {
+func (l *fakeLocator) AcquireTyping(_ context.Context, _ string) (func(), bool) {
 	if l.typingBusy {
 		return nil, false
 	}

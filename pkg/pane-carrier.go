@@ -252,7 +252,7 @@ type PaneLocator interface {
 	// AcquireTyping takes the session's typing turn, shared with TypeIntoPane.
 	// It reports false while another delivery holds it. A caller that writes keys
 	// itself holds the turn until its last key is sent.
-	AcquireTyping(sessionID string) (release func(), ok bool)
+	AcquireTyping(ctx context.Context, sessionID string) (release func(), ok bool)
 }
 
 // ObserveDeliveryComposer resolves the delivery's target and reads its composer
@@ -306,7 +306,7 @@ func (c *paneCarrier) SessionPane(
 // pane, so they must share one turn. A chain that could not be followed
 // unambiguously keeps the session's own id — an unclear chain never merges two
 // conversations into one turn.
-func (c *paneCarrier) AcquireTyping(sessionID string) (func(), bool) {
+func (c *paneCarrier) AcquireTyping(_ context.Context, sessionID string) (func(), bool) {
 	return c.typing.tryAcquire(c.typingKey(sessionID))
 }
 
@@ -538,7 +538,7 @@ func (c *paneCarrier) TypeIntoPane(
 	// leaves the caller's entry exactly as it was. The turn is keyed on the
 	// newest id of the asker's continuation chain, so the old id and the new id
 	// of a continued session share it.
-	release, ok := c.AcquireTyping(delivery.SessionID)
+	release, ok := c.AcquireTyping(ctx, delivery.SessionID)
 	if !ok {
 		glog.V(2).Infof(
 			"carrier=type-into-pane item=%s session=%s verdict=%s",
