@@ -504,6 +504,12 @@ func (r *transcriptReader) OffsetAcrossContinuation(
 }
 
 // PollAnsweredAcrossContinuation implements continuationProofReader.
+//
+// ⚠️ One scanner walks the chain in order, so a background poll started in the
+// asker's transcript can be matched by the read of its output file in a later
+// transcript of the chain. The scan reads each segment's wide tail only: a
+// background start notice that has fallen outside the wide tail is not seen,
+// and the receipt is then not recognised.
 func (r *transcriptReader) PollAnsweredAcrossContinuation(
 	sessionID string,
 	itemID string,
@@ -513,6 +519,7 @@ func (r *transcriptReader) PollAnsweredAcrossContinuation(
 		return false
 	}
 	chain := r.continuationChain(sessionID)
+	scanner := newPollReceiptScanner(itemID)
 	for i, seg := range chain.Segments {
 		if seg.Path == "" {
 			continue
@@ -521,7 +528,11 @@ func (r *transcriptReader) PollAnsweredAcrossContinuation(
 		if i > 0 && seg.ContinuationAt.After(floor) {
 			floor = seg.ContinuationAt
 		}
-		if r.pollAnsweredAt(seg.Path, itemID, floor) {
+		raw, ok := r.pollTranscriptWindow(seg.Path)
+		if !ok {
+			continue
+		}
+		if scanner.scan(raw, floor) {
 			return true
 		}
 	}
