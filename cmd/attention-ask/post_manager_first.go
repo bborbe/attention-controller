@@ -20,6 +20,8 @@ import (
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg"
 )
 
 const (
@@ -631,10 +633,14 @@ func keeper(goals []string, vault, scriptsDir string) (string, string) {
 // fleetState runs claude-wrapper manager-liveness --state and returns the
 // fleet rung's state, or "" when unreadable (unknown).
 func fleetState() string {
+	binary, ok := managerGuardBinary()
+	if !ok {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	out, err := runCommand(
-		ctx, "claude-wrapper", "manager-liveness",
+		ctx, binary, "manager-liveness",
 		"--state", "--subject", fleetSubject, "--branch", fleetBranch,
 	)
 	if err != nil {
@@ -702,6 +708,10 @@ func operatorOnlyByForm(pa postArgs, payload string) bool {
 
 // managerFirstInputs resolves every input the gate needs, then decides.
 // Returns (accept, reason, managerSID, roundSeconds, tag).
+// resolveVaultForGate is the vault resolver the gate reads. It is a seam for
+// specs (which cannot make os.Getwd fail); production is resolveVault.
+var resolveVaultForGate = resolveVault
+
 func managerFirstInputs(
 	producerID, dedupKey, explicitVault string,
 	operatorOnly, managerDeclined bool,
@@ -711,12 +721,16 @@ func managerFirstInputs(
 		return true, "not-a-worker", "", defaultRoundSeconds, ""
 	}
 	goals := selfGoals(producerID, scriptsDir)
-	vault := resolveVault(producerID, goals, explicitVault)
+	vault := resolveVaultForGate(producerID, goals, explicitVault)
 	tier, managerSID := "", ""
 	if len(goals) > 0 && vault != "" {
 		tier, managerSID = keeper(goals, vault, scriptsDir)
 	}
-	if tier == "" && vault != "" {
+	// An unresolvable keeper tier routes to the fleet rung instead of refusing
+	// as manager-unknown — the same fallback an empty tier takes when a vault
+	// is known, now independent of the vault so a worker whose cwd is gone
+	// (vault "") still reaches the live fleet manager rather than a fall-through.
+	if tier == "" || tier == "unknown" {
 		tier = "fleet"
 	}
 	state := ""
@@ -855,17 +869,7 @@ func deliverToManager(
 	if address == "" {
 		return "no-address"
 	}
-	text := "[manager-first] " + reason + ": " + payload
-	if tag != "" {
-		text += " (" + tag + ")"
-	}
-	if worker != "" {
-		text += fmt.Sprintf(
-			" worker=%s dedup=%s — answer with: attention-ask decline --worker %s "+
-				"--dedup-key %s [--declined] --reason '...'",
-			worker, dedupKey, worker, dedupKey,
-		)
-	}
+	text := deliveryText(reason, tag, payload, worker, dedupKey)
 	binary, ok := managerGuardBinary()
 	if !ok {
 		return "unknown"
@@ -897,9 +901,58 @@ func deliverToManager(
 	return "refused"
 }
 
+// deliveryText is the message handed to a manager for a refused worker post.
+func deliveryText(reason, tag, payload, worker, dedupKey string) string {
+	text := "[manager-first] " + reason + ": " + payload
+	if tag != "" {
+		text += " (" + tag + ")"
+	}
+	if worker != "" {
+		text += fmt.Sprintf(
+			" worker=%s dedup=%s — answer with: attention-ask decline --worker %s "+
+				"--dedup-key %s [--declined] --reason '...'",
+			worker, dedupKey, worker, dedupKey,
+		)
+	}
+	return text
+}
+
+// wrapperBaseURL resolves the claude-wrapper daemon base URL for the session
+// inbox: ATTENTION_WRAPPER_URL, then SUPERVISOR_WRAPPER_URL, then the default.
+func wrapperBaseURL() string {
+	for _, name := range []string{"ATTENTION_WRAPPER_URL", "SUPERVISOR_WRAPPER_URL"} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return "http://127.0.0.1:18090"
+}
+
+// queueDeliveryRetry posts the held question into the manager's session inbox
+// so the wrapper delivers it when the session can take it (a tab: when its
+// input box is empty; a headless child: at its turn boundary). The inbox
+// retries until the item is delivered or expires after one round. It returns
+// whether the inbox accepted the item.
+func queueDeliveryRetry(managerSID, text, dedupKey string, roundSeconds int) bool {
+	if managerSID == "" || text == "" {
+		return false
+	}
+	inbox := pkg.NewSessionInbox(wrapperBaseURL())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, status, _, ok := inbox.Post(ctx, managerSID, pkg.SessionInboxMessage{
+		Text:      text,
+		AnswerID:  "attention-ask:" + dedupKey,
+		ExpiresIn: time.Duration(roundSeconds) * time.Second,
+	})
+	return ok && status >= 200 && status < 300
+}
+
 // refuseAndRoute prints the refusal, delivers the question and stamps
-// asked-at. It returns the exit code, or 0 when delivery failed and the caller
-// should post the card instead (never brick the worker).
+// asked-at. When no manager accepts delivery (unknown, refused, or no address)
+// it HOLDS the question instead of falling through: the carrier is written so
+// the question is recorded as asked, a retry is queued in the manager's session
+// inbox, and it returns 2 so the caller does not post the card in the same run.
 func refuseAndRoute(
 	producerID, dedupKey, reason, managerSID string,
 	roundSeconds int,
@@ -917,18 +970,27 @@ func refuseAndRoute(
 			)
 		}
 	}
-	if delivery != "delivered" {
-		fmt.Fprintf(
-			out,
-			"WARNING: refused (%s) but no manager accepted delivery (%s) — posting "+
-				"the card instead so the question is not lost.\n",
-			reason, delivery,
-		)
-		return 0
-	}
 	recipient := managerSID
 	if recipient == "" {
 		recipient = fleetManagerSIDLive(context.Background())
+	}
+	if delivery != "delivered" {
+		recordAsked(producerID, dedupKey, recipient, roundSeconds)
+		queued := queueDeliveryRetry(
+			recipient,
+			deliveryText(reason, tag, payload, producerID, dedupKey),
+			dedupKey,
+			roundSeconds,
+		)
+		fmt.Fprintf(
+			out,
+			"HELD: refused (%s) — no manager accepted delivery (%s); the question "+
+				"is held for the manager (carrier written, retry queued=%t) — the "+
+				"card is NOT posted. Post again once it answers or one round (%ds) "+
+				"has elapsed.\n",
+			reason, delivery, queued, roundSeconds,
+		)
+		return 2
 	}
 	recordAsked(producerID, dedupKey, recipient, roundSeconds)
 	fmt.Fprintf(

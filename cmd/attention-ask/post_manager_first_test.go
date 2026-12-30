@@ -95,7 +95,9 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 				To(Equal("root"))
 			Expect(managerArm(map[string]any{"name": "Sentry Agent Manager"}, topics, goals)).
 				To(Equal("name"))
-			Expect(managerArm(map[string]any{"name": "⚙ Sentry Agent Topic Manager"}, topics, goals)).
+			Expect(
+				managerArm(map[string]any{"name": "⚙ Sentry Agent Topic Manager"}, topics, goals),
+			).
 				To(Equal("name"))
 			Expect(managerArm(map[string]any{"name": "worker-1"}, topics, goals)).To(BeEmpty())
 		})
@@ -237,25 +239,122 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 			Expect(reason).To(Equal("not-a-worker"))
 			Expect(tag).To(BeEmpty())
 		})
+
+		It(
+			"resolves an unknown keeper tier to the fleet rung and routes to the live fleet manager",
+			func() {
+				writePy(scripts, "session-scope.py", `print('{"self_goals":[]}')`)
+				wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
+				body := "#!/bin/sh\n" +
+					"if [ \"$1\" = \"manager-liveness\" ]; then echo OK; exit 0; fi\n" +
+					"exit 1\n"
+				Expect(os.WriteFile(wrapper, []byte(body), 0o755)).To(Succeed())
+				setEnv("CLAUDE_WRAPPER_BIN", wrapper)
+				prior := resolveVaultForGate
+				resolveVaultForGate = func(string, []string, string) string { return "" }
+				DeferCleanup(func() { resolveVaultForGate = prior })
+
+				accept, reason, sid, _, tag := managerFirstInputs(
+					"sess1", "dk1", "", false, false, scripts,
+				)
+				Expect(accept).To(BeFalse())
+				Expect(reason).To(Equal("manager-live:fleet"))
+				Expect(sid).To(BeEmpty())
+				Expect(tag).To(Equal("keeper=fleet/-/OK tier=manager"))
+			},
+		)
 	})
 
 	Describe("runPost manager-first integration", func() {
 		startStore := func(status int, respBody string) *httptest.Server {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.ReadAll(r.Body)
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(respBody))
-			}))
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(respBody))
+				}),
+			)
 			DeferCleanup(srv.Close)
 			return srv
 		}
 
-		It("refuses and delivers a worker post, records asked-at, and posts on approve: closer", func() {
+		It(
+			"refuses and delivers a worker post, records asked-at, and posts on approve: closer",
+			func() {
+				scripts := GinkgoT().TempDir()
+				sessions := GinkgoT().TempDir()
+				obsidian := GinkgoT().TempDir()
+				state := GinkgoT().TempDir()
+				delivered := filepath.Join(GinkgoT().TempDir(), "delivered.txt")
+				setEnv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", scripts)
+				setEnv("CLAUDE_SESSIONS_DIR", sessions)
+				setEnv("OBSIDIAN_DIR", obsidian)
+				setEnv("ATTENTION_STATE_DIR", state)
+				setEnv("SUPERVISOR_WORKER_MANAGER_DIR", GinkgoT().TempDir())
+				writeFile(filepath.Join(sessions, "s1.json"),
+					`{"sessionId":"sess1","name":"worker-1","cwd":"/tmp"}`)
+				writeFile(filepath.Join(obsidian, "vault-a", "24 Goals", "GoalA.md"), "---\n---\n")
+				writePy(scripts, "session-scope.py", `print('{"self_goals":["GoalA"]}')`)
+				writePy(scripts, "owner.py",
+					"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
+				wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
+				Expect(os.WriteFile(wrapper,
+					[]byte("#!/bin/sh\necho \"$@\" >> '"+delivered+"'\n"), 0o755)).To(Succeed())
+				setEnv("CLAUDE_WRAPPER_BIN", wrapper)
+				store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
+				setEnv("ATTENTION_STORE_URL", store.URL)
+
+				var buf bytes.Buffer
+				code := run([]string{
+					"post", "--dedup-key", "dk1", "--payload", "hello",
+					"--producer-id", "sess1",
+				}, &buf)
+				Expect(code).To(Equal(2))
+				Expect(buf.String()).To(ContainSubstring(
+					"REFUSED: manager-live:goal — the question was delivered to the manager"))
+				Expect(buf.String()).To(ContainSubstring("one round (900s) has elapsed"))
+				body, err := os.ReadFile(delivered)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(body)).To(ContainSubstring("--session-id mgr1"))
+				Expect(string(body)).To(ContainSubstring("worker=sess1 dedup=dk1"))
+				record := readCarrier("sess1", askedCarrierSuffix)
+				Expect(record).NotTo(BeNil())
+
+				buf.Reset()
+				code = run([]string{
+					"post", "--dedup-key", "dk1", "--payload", "hello",
+					"--producer-id", "sess1", "--closer", "approve: deploy",
+				}, &buf)
+				Expect(code).To(Equal(0))
+				Expect(buf.String()).To(ContainSubstring("ITEM_ID: " + itemID))
+			},
+		)
+
+		startInbox := func(sessionID string, hits *[]string) *httptest.Server {
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost &&
+						r.URL.Path == "/api/1.0/sessions/"+sessionID+"/inbox" {
+						raw, _ := io.ReadAll(r.Body)
+						*hits = append(*hits, string(raw))
+						w.WriteHeader(http.StatusAccepted)
+						_, _ = w.Write(
+							[]byte(`{"item":{"id":"i1","state":"accepted"},"deduplicated":false}`),
+						)
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+				}),
+			)
+			DeferCleanup(srv.Close)
+			return srv
+		}
+
+		It("holds the question instead of posting when delivery is unknown", func() {
 			scripts := GinkgoT().TempDir()
 			sessions := GinkgoT().TempDir()
 			obsidian := GinkgoT().TempDir()
 			state := GinkgoT().TempDir()
-			delivered := filepath.Join(GinkgoT().TempDir(), "delivered.txt")
 			setEnv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", scripts)
 			setEnv("CLAUDE_SESSIONS_DIR", sessions)
 			setEnv("OBSIDIAN_DIR", obsidian)
@@ -268,9 +367,11 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 			writePy(scripts, "owner.py",
 				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
 			wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
-			Expect(os.WriteFile(wrapper,
-				[]byte("#!/bin/sh\necho \"$@\" >> '"+delivered+"'\n"), 0o755)).To(Succeed())
+			Expect(os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 2\n"), 0o755)).To(Succeed())
 			setEnv("CLAUDE_WRAPPER_BIN", wrapper)
+			var hits []string
+			inbox := startInbox("mgr1", &hits)
+			setEnv("ATTENTION_WRAPPER_URL", inbox.URL)
 			store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
 			setEnv("ATTENTION_STORE_URL", store.URL)
 
@@ -281,54 +382,66 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 			}, &buf)
 			Expect(code).To(Equal(2))
 			Expect(buf.String()).To(ContainSubstring(
-				"REFUSED: manager-live:goal — the question was delivered to the manager"))
-			Expect(buf.String()).To(ContainSubstring("one round (900s) has elapsed"))
-			body, err := os.ReadFile(delivered)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(string(body)).To(ContainSubstring("--session-id mgr1"))
-			Expect(string(body)).To(ContainSubstring("worker=sess1 dedup=dk1"))
+				"HELD: refused (manager-live:goal) — no manager accepted delivery (unknown)"))
+			Expect(buf.String()).NotTo(ContainSubstring("WARNING"))
+			Expect(buf.String()).NotTo(ContainSubstring("ITEM_ID"))
 			record := readCarrier("sess1", askedCarrierSuffix)
 			Expect(record).NotTo(BeNil())
-
-			buf.Reset()
-			code = run([]string{
-				"post", "--dedup-key", "dk1", "--payload", "hello",
-				"--producer-id", "sess1", "--closer", "approve: deploy",
-			}, &buf)
-			Expect(code).To(Equal(0))
-			Expect(buf.String()).To(ContainSubstring("ITEM_ID: " + itemID))
+			questions, ok := record["questions"].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(questions).To(HaveKey("dk1"))
+			Expect(hits).To(HaveLen(1))
+			Expect(hits[0]).To(ContainSubstring("dedup=dk1"))
+			Expect(hits[0]).To(ContainSubstring("attention-ask:dk1"))
 		})
 
-		It("posts with a warning when no manager accepts delivery", func() {
+		It("holds a LAPSED fleet-rung refusal for the next round instead of posting", func() {
 			scripts := GinkgoT().TempDir()
 			sessions := GinkgoT().TempDir()
 			obsidian := GinkgoT().TempDir()
+			state := GinkgoT().TempDir()
+			regDir := GinkgoT().TempDir()
 			setEnv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", scripts)
 			setEnv("CLAUDE_SESSIONS_DIR", sessions)
 			setEnv("OBSIDIAN_DIR", obsidian)
-			setEnv("ATTENTION_STATE_DIR", GinkgoT().TempDir())
-			setEnv("SUPERVISOR_WORKER_MANAGER_DIR", GinkgoT().TempDir())
+			setEnv("ATTENTION_STATE_DIR", state)
+			setEnv("SUPERVISOR_WORKER_MANAGER_DIR", regDir)
 			writeFile(filepath.Join(sessions, "s1.json"),
 				`{"sessionId":"sess1","name":"worker-1","cwd":"/tmp"}`)
-			writeFile(filepath.Join(obsidian, "vault-a", "24 Goals", "GoalA.md"), "---\n---\n")
-			writePy(scripts, "session-scope.py", `print('{"self_goals":["GoalA"]}')`)
-			writePy(scripts, "owner.py",
-				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
+			writeFile(filepath.Join(regDir, "fleetmgr.json"),
+				`{"branch":"fleet","resolved_at":"2026-02-01T00:00:00Z"}`)
+			writePy(scripts, "session-scope.py", `print('{"self_goals":[]}')`)
 			wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
-			Expect(os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 1\n"), 0o755)).To(Succeed())
+			body := "#!/bin/sh\n" +
+				"if [ \"$1\" = \"manager-liveness\" ]; then echo LAPSED; exit 0; fi\n" +
+				"if [ \"$1\" = \"liveness-oracle\" ]; then exit 0; fi\n" +
+				"if [ \"$1\" = \"deliver-message\" ]; then exit 1; fi\n" +
+				"exit 1\n"
+			Expect(os.WriteFile(wrapper, []byte(body), 0o755)).To(Succeed())
 			setEnv("CLAUDE_WRAPPER_BIN", wrapper)
+			var hits []string
+			inbox := startInbox("fleetmgr", &hits)
+			setEnv("ATTENTION_WRAPPER_URL", inbox.URL)
 			store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
 			setEnv("ATTENTION_STORE_URL", store.URL)
 
 			var buf bytes.Buffer
 			code := run([]string{
-				"post", "--dedup-key", "dk1", "--payload", "hello",
+				"post", "--dedup-key", "dk2", "--payload", "hello",
 				"--producer-id", "sess1",
 			}, &buf)
-			Expect(code).To(Equal(0))
+			Expect(code).To(Equal(2))
 			Expect(buf.String()).To(ContainSubstring(
-				"WARNING: refused (manager-live:goal) but no manager accepted delivery"))
-			Expect(buf.String()).To(ContainSubstring("ITEM_ID: " + itemID))
+				"HELD: refused (manager-live:fleet) — no manager accepted delivery (refused)"))
+			Expect(buf.String()).NotTo(ContainSubstring("ITEM_ID"))
+			record := readCarrier("sess1", askedCarrierSuffix)
+			Expect(record).NotTo(BeNil())
+			questions, ok := record["questions"].(map[string]any)
+			Expect(ok).To(BeTrue())
+			entry, ok := questions["dk2"].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(entry["manager_session_id"]).To(Equal("fleetmgr"))
+			Expect(hits).To(HaveLen(1))
 		})
 	})
 })
