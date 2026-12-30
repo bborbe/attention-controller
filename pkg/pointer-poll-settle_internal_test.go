@@ -347,7 +347,11 @@ var _ = Describe("transcriptPollAnswered", func() {
 	It("matches a poll tool_use and its ANSWERED result after the answer time", func() {
 		raw := lines(
 			toolUse("tool-1", "attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1", "ANSWERED: option: TEST yes\\nANSWERED_BY: operator", "2026-01-02T10:21:11.989Z"),
+			toolResult(
+				"tool-1",
+				"ANSWERED: option: TEST yes\\nANSWERED_BY: operator",
+				"2026-01-02T10:21:11.989Z",
+			),
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
@@ -414,7 +418,11 @@ var _ = Describe("transcriptPollAnswered", func() {
 			toolUse("tool-1",
 				"python3 /opt/scripts/attention-ask.py poll "+itemID,
 				"2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1", "ANSWERED: option: TEST yes\\nANSWERED_BY: operator", "2026-01-02T10:21:11.989Z"),
+			toolResult(
+				"tool-1",
+				"ANSWERED: option: TEST yes\\nANSWERED_BY: operator",
+				"2026-01-02T10:21:11.989Z",
+			),
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
@@ -422,7 +430,11 @@ var _ = Describe("transcriptPollAnswered", func() {
 
 	It("matches a poll with a path to the attention-ask binary", func() {
 		raw := lines(
-			toolUse("tool-1", "/usr/local/bin/attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
+			toolUse(
+				"tool-1",
+				"/usr/local/bin/attention-ask poll "+itemID,
+				"2026-01-02T10:21:11.462Z",
+			),
 			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
 		)
 
@@ -431,11 +443,17 @@ var _ = Describe("transcriptPollAnswered", func() {
 
 	It("matches a poll inside a wrapper command", func() {
 		raw := lines(
-			toolUse("tool-1",
+			toolUse(
+				"tool-1",
 				"/opt/scripts/wait-bounded.sh 28800 'python3 /x/scripts/attention-ask.py poll "+itemID+
 					" | grep -q \"^ANSWERED\"'",
-				"2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1", "starting wait\\nANSWERED: option: TEST yes\\nTERMINAL: 0", "2026-01-02T10:21:11.989Z"),
+				"2026-01-02T10:21:11.462Z",
+			),
+			toolResult(
+				"tool-1",
+				"starting wait\\nANSWERED: option: TEST yes\\nTERMINAL: 0",
+				"2026-01-02T10:21:11.989Z",
+			),
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeTrue())
@@ -467,7 +485,11 @@ var _ = Describe("transcriptPollAnswered", func() {
 			toolUse("tool-1",
 				"attention-ask poll "+itemID+"; attention-ask poll "+otherID,
 				"2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1", "ANSWERED: option: TEST yes\\nANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
+			toolResult(
+				"tool-1",
+				"ANSWERED: option: TEST yes\\nANSWERED: option: TEST yes",
+				"2026-01-02T10:21:11.989Z",
+			),
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
@@ -477,7 +499,11 @@ var _ = Describe("transcriptPollAnswered", func() {
 	It("does not match a DECLINED or NOT_OPERATOR_ANSWERED result", func() {
 		raw := lines(
 			toolUse("tool-1", "attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1", "DECLINED: no answer\\nNOT_OPERATOR_ANSWERED: x", "2026-01-02T10:21:11.989Z"),
+			toolResult(
+				"tool-1",
+				"DECLINED: no answer\\nNOT_OPERATOR_ANSWERED: x",
+				"2026-01-02T10:21:11.989Z",
+			),
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
@@ -495,26 +521,35 @@ var _ = Describe("transcriptPollAnswered", func() {
 	It("does not match a background poll whose result is only the launch line", func() {
 		raw := lines(
 			toolUse("tool-1", "attention-ask poll "+itemID, "2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1",
+			toolResult(
+				"tool-1",
 				"Command running in background with ID: b4jszf96e. Output is being written to: /tmp/x.output",
-				"2026-01-02T10:21:11.989Z"),
+				"2026-01-02T10:21:11.989Z",
+			),
 		)
 
 		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse())
 	})
 
-	It("does not count a literal poll when the same command also polls other ids through a variable", func() {
-		raw := lines(
-			toolUse("tool-1",
-				"attention-ask poll "+itemID+"; for c in "+otherID+" "+thirdID+
-					"; do attention-ask poll $c; done",
-				"2026-01-02T10:21:11.462Z"),
-			toolResult("tool-1", "OPEN\\nANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
-		)
+	It(
+		"does not count a literal poll when the same command also polls other ids through a variable",
+		func() {
+			raw := lines(
+				toolUse("tool-1",
+					"attention-ask poll "+itemID+"; for c in "+otherID+" "+thirdID+
+						"; do attention-ask poll $c; done",
+					"2026-01-02T10:21:11.462Z"),
+				toolResult(
+					"tool-1",
+					"OPEN\\nANSWERED: option: TEST yes",
+					"2026-01-02T10:21:11.989Z",
+				),
+			)
 
-		Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
-			"a poll call whose argument is a variable cannot be tied to this id")
-	})
+			Expect(transcriptPollAnswered(raw, itemID, at("2026-01-02T10:15:20Z"))).To(BeFalse(),
+				"a poll call whose argument is a variable cannot be tied to this id")
+		},
+	)
 
 	It("does not count a literal poll when the command also polls a quoted variable", func() {
 		raw := lines(
@@ -550,7 +585,11 @@ var _ = Describe("transcriptPollAnswered", func() {
 
 	It("does not count a grep that only mentions the poll", func() {
 		raw := lines(
-			toolUse("tool-1", "grep -rn \"attention-ask poll "+itemID+"\" /tmp/notes", "2026-01-02T10:21:11.462Z"),
+			toolUse(
+				"tool-1",
+				"grep -rn \"attention-ask poll "+itemID+"\" /tmp/notes",
+				"2026-01-02T10:21:11.462Z",
+			),
 			toolResult("tool-1", "ANSWERED: option: TEST yes", "2026-01-02T10:21:11.989Z"),
 		)
 
@@ -619,46 +658,119 @@ var _ = Describe("a polled answer settles with no pane and zero keys", func() {
 		)
 	})
 
-	It("settles on a poll ANSWERED result in the attention-ask.py form with no pane and zero keys", func() {
-		item, err := store.Push(ctx, PushRequest{
-			ProducerID:      ProducerID(polledSessionID),
-			ProducerKind:    SessionProducerKind,
-			LivenessRef:     LivenessRef("session:" + polledSessionID),
-			DedupKey:        "pointer-poll-no-pane",
-			InterruptClass:  "pick",
-			Payload:         "pick — 1. TEST yes · 2. TEST no",
-			AnswerMechanism: MessageAnswerMechanism,
-		})
-		Expect(err).To(BeNil())
-		answered, err := store.Answer(
-			ctx, item.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
-		)
-		Expect(err).To(BeNil())
-		Expect(answered.AnsweredAt).NotTo(BeNil())
+	It(
+		"settles on a poll ANSWERED result in the attention-ask.py form with no pane and zero keys",
+		func() {
+			item, err := store.Push(ctx, PushRequest{
+				ProducerID:      ProducerID(polledSessionID),
+				ProducerKind:    SessionProducerKind,
+				LivenessRef:     LivenessRef("session:" + polledSessionID),
+				DedupKey:        "pointer-poll-no-pane",
+				InterruptClass:  "pick",
+				Payload:         "pick — 1. TEST yes · 2. TEST no",
+				AnswerMechanism: MessageAnswerMechanism,
+			})
+			Expect(err).To(BeNil())
+			answered, err := store.Answer(
+				ctx, item.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			Expect(answered.AnsweredAt).NotTo(BeNil())
 
-		at := answered.AnsweredAt.Time().Add(time.Second).UTC().Format(time.RFC3339Nano)
-		projectDir := filepath.Join(root, "project")
-		Expect(os.MkdirAll(projectDir, 0o750)).To(Succeed())
-		transcript := `{"type":"assistant","timestamp":"` + at +
-			`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":"python3 /x/scripts/attention-ask.py poll ` +
-			string(item.ItemID) + `"}}]}}` + "\n" +
-			`{"type":"user","timestamp":"` + at +
-			`","message":{"role":"user","content":[{"tool_use_id":"tool-1","type":"tool_result","content":"ANSWERED: option: TEST yes","is_error":false}]}}` + "\n"
-		Expect(os.WriteFile(
-			filepath.Join(projectDir, polledSessionID+".jsonl"), []byte(transcript), 0o600,
-		)).To(Succeed())
+			at := answered.AnsweredAt.Time().Add(time.Second).UTC().Format(time.RFC3339Nano)
+			projectDir := filepath.Join(root, "project")
+			Expect(os.MkdirAll(projectDir, 0o750)).To(Succeed())
+			transcript := `{"type":"assistant","timestamp":"` + at +
+				`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":"python3 /x/scripts/attention-ask.py poll ` +
+				string(item.ItemID) + `"}}]}}` + "\n" +
+				`{"type":"user","timestamp":"` + at +
+				`","message":{"role":"user","content":[{"tool_use_id":"tool-1","type":"tool_result","content":"ANSWERED: option: TEST yes","is_error":false}]}}` + "\n"
+			Expect(os.WriteFile(
+				filepath.Join(projectDir, polledSessionID+".jsonl"), []byte(transcript), 0o600,
+			)).To(Succeed())
 
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-		Expect(writer.sent).To(BeEmpty(),
-			"the session already read the answer through attention-ask poll; nothing may be typed")
-		settled, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(settled.State).To(Equal(AnsweredState))
-		Expect(settled.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
-		report, err := store.Delivery(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(report.Outcome).To(Equal(DeliveredOutcome))
-		Expect(report.Carrier).To(Equal(PointerPollCarrier))
-	})
+			Expect(writer.sent).To(BeEmpty(),
+				"the session already read the answer through attention-ask poll; nothing may be typed")
+			settled, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(settled.State).To(Equal(AnsweredState))
+			Expect(settled.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Outcome).To(Equal(DeliveredOutcome))
+			Expect(report.Carrier).To(Equal(PointerPollCarrier))
+		},
+	)
+
+	It(
+		"settles on a background task's output read with the ANSWERED line and types nothing",
+		func() {
+			item, err := store.Push(ctx, PushRequest{
+				ProducerID:      ProducerID(polledSessionID),
+				ProducerKind:    SessionProducerKind,
+				LivenessRef:     LivenessRef("session:" + polledSessionID),
+				DedupKey:        "pointer-poll-background-read",
+				InterruptClass:  "pick",
+				Payload:         "pick — 1. TEST yes · 2. TEST no",
+				AnswerMechanism: MessageAnswerMechanism,
+			})
+			Expect(err).To(BeNil())
+			answered, err := store.Answer(
+				ctx, item.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			Expect(answered.AnsweredAt).NotTo(BeNil())
+
+			at := answered.AnsweredAt.Time().Add(time.Second).UTC().Format(time.RFC3339Nano)
+			outputPath := "/tmp/attention-spec/tasks/task-a.output"
+			command, err := json.Marshal(
+				"sleep 5; /tmp/attention-spec/watch-card.sh /tmp/attention-spec/card.id four",
+			)
+			Expect(err).To(BeNil())
+			launch, err := json.Marshal(
+				"Command running in background with ID: task-a. Output is being written to: " +
+					outputPath + ". You will be notified when it completes — do not poll.",
+			)
+			Expect(err).To(BeNil())
+			readCommand, err := json.Marshal("cat " + outputPath)
+			Expect(err).To(BeNil())
+			answerText, err := json.Marshal(
+				"TERMINAL: four spots 0\n" + string(item.ItemID) +
+					"\nANSWERED: option: TEST yes\nANSWERED_BY: operator",
+			)
+			Expect(err).To(BeNil())
+			transcript := `{"type":"assistant","timestamp":"` + at +
+				`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-bg","name":"Bash","input":{"command":` +
+				string(command) + `,"run_in_background":true}}]}}` + "\n" +
+				`{"type":"user","timestamp":"` + at +
+				`","message":{"role":"user","content":[{"tool_use_id":"tool-bg","type":"tool_result","content":` +
+				string(launch) + `,"is_error":false}]}}` + "\n" +
+				`{"type":"assistant","timestamp":"` + at +
+				`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-cat","name":"Bash","input":{"command":` +
+				string(readCommand) + `}}]}}` + "\n" +
+				`{"type":"user","timestamp":"` + at +
+				`","message":{"role":"user","content":[{"tool_use_id":"tool-cat","type":"tool_result","content":` +
+				string(answerText) + `,"is_error":false}]}}` + "\n"
+			projectDir := filepath.Join(root, "project")
+			Expect(os.MkdirAll(projectDir, 0o750)).To(Succeed())
+			Expect(os.WriteFile(
+				filepath.Join(projectDir, polledSessionID+".jsonl"), []byte(transcript), 0o600,
+			)).To(Succeed())
+
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+			Expect(writer.sent).To(BeEmpty(),
+				"the session already read the answer from the background task's output; nothing may be typed")
+			settled, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(settled.State).To(Equal(AnsweredState))
+			Expect(settled.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Outcome).To(Equal(DeliveredOutcome))
+			Expect(report.Carrier).To(Equal(PointerPollCarrier))
+		},
+	)
 })
