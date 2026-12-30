@@ -28,6 +28,10 @@ disagree, the files win and the disagreement is a finding to report.
   as an audit trail.
 - **Answered twins.** A re-raise whose ask was already answered is suppressed on
   the board; `/attention` still shows the open re-raise.
+- **Closed re-raises in a session record.** A session record can still hold a
+  question open whose store item was closed as `redundant_reraise`. The board
+  drops that record card, because its hide and its answer both resolve to the
+  closed item and are refused. Any other close reason keeps the card.
 
 So a card can be in `/attention` and absent from the board (a manager owns it),
 and a card can be on the board and absent from `/attention` (it was answered).

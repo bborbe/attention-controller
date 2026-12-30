@@ -8,6 +8,7 @@ import (
 	"context"
 
 	"github.com/bborbe/errors"
+	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
 )
@@ -38,9 +39,11 @@ type recordCardInfo struct {
 // one is filtered out. A plain item with no session — a cron card — is kept
 // unchanged. A stale record's open question with no store card is omitted: it
 // can neither be answered nor hidden through the store, so it would sit on the
-// board until the record's retention pruned it.
+// board until the record's retention pruned it. A question the store closed as
+// a repeat of an answered ask is omitted too (recordQuestionRedundant).
 func recordBoardItems(
 	ctx context.Context,
+	store pkg.AttentionStore,
 	items pkg.Items,
 	records pkg.SessionRecordStore,
 	projector pkg.SessionRecordProjector,
@@ -95,13 +98,7 @@ func recordBoardItems(
 		if item.ItemID == "" {
 			continue
 		}
-		// A record card whose question is provably over by the transcript is off
-		// the board: the record's open question is retired only by a hook event
-		// or a newer question, so a cancelled, refused or timed-out menu leaves
-		// it open while the store item (if any) already closed. The check is
-		// per question — the same text asked again right after a cancel has no
-		// tool_result for the new call and keeps its card.
-		if pkg.RecordQuestionEndedByTranscript(ctx, questionEnded, read) {
+		if recordQuestionOver(ctx, store, questionEnded, read, match) {
 			continue
 		}
 		out = append(out, item)
@@ -128,6 +125,53 @@ func recordQuestionOnBoard(read pkg.SessionRecordRead, match *pkg.Item) bool {
 		return true
 	}
 	return read.RoutesToOperator() && read.Live
+}
+
+// recordQuestionOver reports whether a record's open question is already over,
+// so its card is off the board.
+//
+// A question that is provably over by the transcript has no card: the record's
+// open question is retired only by a hook event or a newer question, so a
+// cancelled, refused or timed-out menu leaves it open while the store item (if
+// any) already closed. The check is per question — the same text asked again
+// right after a cancel has no tool_result for the new call and keeps its card.
+func recordQuestionOver(
+	ctx context.Context,
+	store pkg.AttentionStore,
+	questionEnded pkg.QuestionEndedChecker,
+	read pkg.SessionRecordRead,
+	match *pkg.Item,
+) bool {
+	if pkg.RecordQuestionEndedByTranscript(ctx, questionEnded, read) {
+		return true
+	}
+	return match == nil && recordQuestionRedundant(ctx, store, read)
+}
+
+// recordQuestionRedundant reports whether the store already closed this question
+// as a repeat of an answered ask. Only a question with no store card is asked.
+//
+// ⚠️ The store withholds and closes such a repeat, but the board read omits
+// closed items, so the record's open question would bring it back as a card with
+// no item behind it. No control on that card works: an answer and a hide both
+// resolve to the closed item (closedQuestionItem) and are refused.
+//
+// ⚠️ Only this close reason drops the card. Any other close does not prove the
+// ask was answered, and an unreadable history keeps the card for the same reason.
+func recordQuestionRedundant(
+	ctx context.Context,
+	store pkg.AttentionStore,
+	read pkg.SessionRecordRead,
+) bool {
+	closed, err := closedQuestionItem(
+		ctx, store, read.SessionRecord, pkg.ItemID(read.Question.ID),
+	)
+	if err != nil {
+		glog.Warningf("read closed item of question %s failed: %v", read.Question.ID, err)
+		return false
+	}
+	return closed != nil && closed.State == pkg.ClosedState &&
+		closed.CloseReason == pkg.RedundantReraiseCloseReason
 }
 
 // recordQuestionMatchesItem reports whether an attention-store card stands for
