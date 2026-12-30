@@ -404,6 +404,16 @@ var _ = Describe("inbox carrier", func() {
 		Expect(line).To(HaveSuffix("attention-ask poll card) " + answer().marker()))
 	})
 
+	It("keeps a shortened manager answer within the limit when its text ends in whitespace", func() {
+		delivery := answer()
+		delivery.Answerer = ManagerAnswerer
+		_, _ = carrier.TypeIntoPane(ctx, delivery, strings.Repeat("ä", 1950)+"\n\n   \n", false)
+		line := wrapper.texts()[0]
+		Expect(utf8.RuneCountInString(line)).To(BeNumerically("<=", inboxTextLimit))
+		Expect(line).To(HavePrefix(ManagerAnswerPrefix))
+		Expect(line).To(HaveSuffix("attention-ask poll card) " + delivery.marker()))
+	})
+
 	It("hands a wake over once and sends the same wake again when asked again", func() {
 		for range 2 {
 			verdict, _ := carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: inboxCarrierSession}, "attention gate: a", true)

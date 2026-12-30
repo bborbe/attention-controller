@@ -34,6 +34,8 @@ const (
 // TabCarrier is what the inbox carrier still needs from the pane carrier: finding a
 // session's pane, and every optional interface its callers look for. One that is
 // missing here is silently off for them.
+//
+//counterfeiter:generate -o ../mocks/tab-carrier.go --fake-name TabCarrier . TabCarrier
 type TabCarrier interface {
 	PaneCarrierAndLocator
 	DeliveryTargetDescriber
@@ -375,6 +377,15 @@ func inboxAnswerLine(delivery *PaneDelivery, text string) string {
 	note := " … (shortened, all of it: attention-ask poll " + delivery.StoreItemID + ")"
 	// Line breaks grow when they are rendered.
 	runes := []rune(strings.NewReplacer("\r", " ", "\n", " / ").Replace(text))
+	// ⚠️ The rendered length is not linear in the kept runes: a manager answer is
+	// trimmed and prefixed, so whitespace at its end is counted in the estimate but
+	// renders to nothing. Shorten until the rendered line really fits.
 	keep := max(0, len(runes)-excess-utf8.RuneCountInString(note))
-	return renderBoardAnswerLine(delivery, string(runes[:keep])+note, false)
+	for ; keep > 0; keep-- {
+		candidate := renderBoardAnswerLine(delivery, string(runes[:keep])+note, false)
+		if utf8.RuneCountInString(candidate) <= inboxTextLimit {
+			return candidate
+		}
+	}
+	return renderBoardAnswerLine(delivery, note, false)
 }
