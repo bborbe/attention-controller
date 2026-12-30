@@ -444,4 +444,76 @@ var _ = Describe("compact trio", func() {
 		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
 		Expect(carrier.sent).To(BeEmpty())
 	})
+
+	It(
+		"TestTrioNeverRestartsWhileACompactWaitsInTheInbox — a queued /compact is not sent twice",
+		func() {
+			store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+
+			// prepare-compact runs.
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+			now = now.Add(pkg.CompactTrioQuiet)
+
+			// /compact is handed to the session inbox and still waits there.
+			carrier.queueing = true
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+			// The ceiling passes while /compact is still queued. The sequence ends
+			// and never restarts from prepare-compact, which would compact the
+			// session a second time.
+			now = now.Add(pkg.CompactTrioIdleCeiling + stdtime.Second)
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			carrier.queueing = false
+			for range 3 {
+				now = now.Add(pkg.CompactTrioQuiet)
+				Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			}
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+			_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+			Expect(outcome).To(Equal(pkg.FailedOutcome))
+		},
+	)
+
+	It(
+		"TestTrioNeverRestartsWhileAPrepareCompactWaitsInTheInbox — the queued command ends it",
+		func() {
+			store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+			carrier.queueing = true
+
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+
+			now = now.Add(pkg.CompactTrioIdleCeiling + stdtime.Second)
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			carrier.queueing = false
+			now = now.Add(pkg.CompactTrioQuiet)
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+		},
+	)
+
+	It(
+		"TestTrioBoundsAnUnreachableWrapperWithAnOpenGate — a wrapper that cannot be reached stops being retried",
+		func() {
+			store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+			carrier.typing = pkg.DeliveryRetry
+
+			// The gate stays open (the pane and the transcript are fine); the inbox
+			// carrier answers DeliveryRetry. Each ceiling crossing spends one
+			// restart until the sequence is abandoned.
+			for i := 0; i <= pkg.CompactTrioRestarts+1; i++ {
+				now = now.Add(pkg.CompactTrioIdleCeiling + stdtime.Second)
+				Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			}
+			Expect(carrier.sent).To(BeEmpty())
+
+			// Abandoned: a reachable wrapper no longer revives it.
+			carrier.typing = ""
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(BeEmpty())
+		},
+	)
 })

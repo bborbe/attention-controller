@@ -1167,9 +1167,15 @@ func (j *compactTrioJob) step(
 	if progress.inboxItemID == "" && !j.prepareStep(ctx, target, pane, progress) {
 		return
 	}
+	handedOver := progress.inboxItemID
 	delivery.InboxItemID = progress.inboxItemID
 	verdict, why := j.carrier.TypeIntoPane(ctx, delivery, command, true)
 	progress.inboxItemID = delivery.InboxItemID
+	if handedOver == "" && progress.inboxItemID != "" {
+		// The wait for a queued command starts when it was handed over, not when the
+		// previous step ended.
+		progress.waitingSince = j.currentDateTimeGetter.Now()
+	}
 	switch verdict {
 	case DeliveryOK:
 		// One record PER SEND, naming the command and the pane. This is the
@@ -1190,8 +1196,10 @@ func (j *compactTrioJob) step(
 		}
 	case DeliveryRetry, DeliveryBusy:
 		// The session does not have the command yet, so the position is unchanged.
-		// Before it was handed over, the ceiling applies on a later tick.
-		if progress.inboxItemID != "" && j.overdue(progress) {
+		// ⚠️ The ceiling applies whether or not the command was handed to the session
+		// inbox: an unreachable claude-wrapper or an unreadable chain keeps the gate
+		// open, so without it the job would ask again every tick forever.
+		if j.overdue(progress) {
 			j.giveUp(ctx, target, progress, why)
 		}
 	default:
@@ -1379,6 +1387,23 @@ func (j *compactTrioJob) giveUp(
 			target.key,
 			progress.step+1,
 			len(CompactTrioCommands),
+			why,
+		)
+		j.finishFailed(ctx, target, why)
+		return
+	}
+	// ⚠️ A command already in the session inbox cannot be withdrawn (the inbox has no
+	// cancel, and a bare line expires only after hours). Restarting would send the
+	// sequence again while that command may still run — for `/compact` that is a
+	// second compaction. Wait for its terminal state is not bounded, so an overdue
+	// queued command ends the sequence instead.
+	if progress.inboxItemID != "" {
+		glog.Warningf(
+			"job=compact-trio action=compact_failed item=%s step=%d/%d inbox_item=%s reason=%q",
+			target.key,
+			progress.step+1,
+			len(CompactTrioCommands),
+			progress.inboxItemID,
 			why,
 		)
 		j.finishFailed(ctx, target, why)

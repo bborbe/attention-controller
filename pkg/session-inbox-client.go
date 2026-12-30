@@ -51,6 +51,8 @@ type SessionInboxMessage struct {
 
 // SessionInbox hands messages to claude-wrapper, the one writer of every session.
 // The caller does not need to know whether the session is headless or a tab.
+//
+//counterfeiter:generate -o ../mocks/session-inbox.go --fake-name SessionInbox . SessionInbox
 type SessionInbox interface {
 	// Post adds a message. ok is false when no complete response arrived; the
 	// message may then have been accepted or not. refusal is the wrapper's own

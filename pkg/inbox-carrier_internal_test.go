@@ -37,6 +37,8 @@ type inboxWrapper struct {
 	oldStatus int
 	// turn is the typing turn that is held, "" when none is.
 	turn string
+	// getStatus, when set, answers the inbox read for the own session instead.
+	getStatus int
 }
 
 func (w *inboxWrapper) serveOld(resp http.ResponseWriter, req *http.Request) {
@@ -85,6 +87,10 @@ func (w *inboxWrapper) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if req.Method == http.MethodGet {
+		if w.getStatus != 0 {
+			resp.WriteHeader(w.getStatus)
+			return
+		}
 		_ = json.NewEncoder(resp).Encode(map[string]any{"items": w.items})
 		return
 	}
@@ -397,6 +403,29 @@ var _ = Describe("inbox carrier", func() {
 		verdict, _ = carrier.TypeIntoPane(ctx,
 			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "attention gate: a", true)
 		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(wrapper.texts()).To(HaveLen(1))
+	})
+
+	It("sends no second copy of a line whose inbox cannot be read", func() {
+		wrapper.set(func(w *inboxWrapper) { w.cutOff = true })
+		delivery := &PaneDelivery{SessionID: inboxCarrierSession}
+		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "/compact", true)
+		Expect(verdict).To(Equal(DeliveryRetry))
+
+		// The line may be in the inbox, but the inbox cannot be read: posting again
+		// would duplicate a queued command that has no answer_id.
+		wrapper.set(func(w *inboxWrapper) { w.cutOff = false; w.getStatus = http.StatusInternalServerError })
+		verdict, _ = carrier.TypeIntoPane(ctx,
+			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "/compact", true)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(wrapper.texts()).To(HaveLen(1))
+		Expect(wrapper.bodies).To(HaveLen(1))
+
+		// Readable again: the line already in the inbox is found, not posted again.
+		wrapper.set(func(w *inboxWrapper) { w.getStatus = 0 })
+		verdict, _ = carrier.TypeIntoPane(ctx,
+			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "/compact", true)
+		Expect(verdict).To(Equal(DeliveryBusy))
 		Expect(wrapper.texts()).To(HaveLen(1))
 	})
 

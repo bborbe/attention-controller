@@ -27,6 +27,8 @@ const (
 	// inboxTypingTurn is the longest turn claude-wrapper lends. Answering a menu
 	// takes a few seconds.
 	inboxTypingTurn = 60 * time.Second
+	// inboxTypingMargin is how long a typing-turn call may outlast the turn itself.
+	inboxTypingMargin = 5 * time.Second
 )
 
 // TabCarrier is what the inbox carrier still needs from the pane carrier: finding a
@@ -56,6 +58,8 @@ func NewInboxCarrier(inbox SessionInbox, panes TabCarrier, sessions SessionEntry
 }
 
 // SessionEntryReader reads a session's registry entry.
+//
+//counterfeiter:generate -o ../mocks/session-entry-reader.go --fake-name SessionEntryReader . SessionEntryReader
 type SessionEntryReader interface {
 	SessionEntry(ctx context.Context, sessionID string) (SessionEntry, bool)
 }
@@ -78,13 +82,12 @@ func (c *inboxCarrier) AcquireTyping(sessionID string) (func(), bool) {
 	if !ok {
 		return nil, false
 	}
-	ctx := context.Background()
 	_, target, clear := c.Continuation(sessionID)
 	if !clear {
 		release()
 		return nil, false
 	}
-	turnID, status, ok := c.inbox.TakeTypingTurn(ctx, target, inboxTypingTurn)
+	turnID, status, ok := c.takeTypingTurn(target)
 	if ok && status == http.StatusNotFound {
 		// The inbox does not type into this session either.
 		return release, true
@@ -95,11 +98,26 @@ func (c *inboxCarrier) AcquireTyping(sessionID string) (func(), bool) {
 		return nil, false
 	}
 	return func() {
-		if !c.inbox.ReturnTypingTurn(ctx, target, turnID) {
+		if !c.returnTypingTurn(target, turnID) {
 			glog.Warningf("carrier=session-inbox session=%s typing turn was over before it was returned", shortID(target))
 		}
 		release()
 	}, true
+}
+
+// takeTypingTurn asks for a typing turn with a bounded call: the interface carries no
+// context, and a hung wrapper must not hold the session's pane lock.
+func (c *inboxCarrier) takeTypingTurn(target string) (string, int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), inboxTypingTurn+inboxTypingMargin)
+	defer cancel()
+	return c.inbox.TakeTypingTurn(ctx, target, inboxTypingTurn)
+}
+
+// returnTypingTurn gives a typing turn back with a bounded call.
+func (c *inboxCarrier) returnTypingTurn(target string, turnID string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), inboxTypingMargin)
+	defer cancel()
+	return c.inbox.ReturnTypingTurn(ctx, target, turnID)
 }
 
 // isTab reports whether the session is a live tab here.
@@ -145,19 +163,54 @@ func (c *inboxCarrier) deliver(
 		// resumes a session that has ended.
 		return c.noTab(ctx, delivery)
 	}
-	message := SessionInboxMessage{Text: renderBoardAnswerLine(delivery, text, bare), ExpiresIn: inboxLineExpiry}
-	needsProof := !bare || strings.HasPrefix(message.Text, "/")
 	if !bare {
-		if c.guard != nil && !c.guard.DeliveryAnswerStillWaiting(ctx, delivery) {
-			return DeliveryBusy, "the answer no longer waits for delivery — no keystroke sent"
-		}
-		message.Text = inboxAnswerLine(delivery, text)
-		message.AnswerID = inboxAnswerID(delivery)
-		message.ExpiresIn = inboxAnswerExpiry
-		if verdict, reason, ok := c.answeredElsewhere(ctx, ids, target, message.Text); ok {
-			return verdict, reason
-		}
-	} else if item, ok := c.earlier(ctx, ids, delivery, message.Text); ok {
+		return c.deliverAnswer(ctx, ids, target, delivery, text)
+	}
+	message := SessionInboxMessage{Text: renderBoardAnswerLine(delivery, text, true), ExpiresIn: inboxLineExpiry}
+	return c.deliverLine(ctx, ids, target, delivery, message, strings.HasPrefix(message.Text, "/"))
+}
+
+// deliverAnswer posts a board answer: it is ok only once the session has it, and it
+// carries an answer_id so a repeated post returns the same item.
+func (c *inboxCarrier) deliverAnswer(
+	ctx context.Context,
+	ids []string,
+	target string,
+	delivery *PaneDelivery,
+	text string,
+) (DeliveryVerdict, string) {
+	if c.guard != nil && !c.guard.DeliveryAnswerStillWaiting(ctx, delivery) {
+		return DeliveryBusy, "the answer no longer waits for delivery — no keystroke sent"
+	}
+	message := SessionInboxMessage{
+		Text:      inboxAnswerLine(delivery, text),
+		AnswerID:  inboxAnswerID(delivery),
+		ExpiresIn: inboxAnswerExpiry,
+	}
+	if verdict, reason, ok := c.answeredElsewhere(ctx, ids, target, message.Text); ok {
+		return verdict, reason
+	}
+	return c.post(ctx, target, delivery, message, true)
+}
+
+// deliverLine hands over a bare line (a wake, a gate message, a slash command). It is
+// looked up first: a line whose response was lost may already be in the inbox, and a
+// bare line has no answer_id, so a second post would duplicate it.
+func (c *inboxCarrier) deliverLine(
+	ctx context.Context,
+	ids []string,
+	target string,
+	delivery *PaneDelivery,
+	message SessionInboxMessage,
+	needsProof bool,
+) (DeliveryVerdict, string) {
+	// ⚠️ An unreadable inbox is NOT "the line is not there": posting it again after a
+	// failed read would duplicate a queued command such as `/compact`.
+	item, ok, read := c.earlier(ctx, ids, delivery, message.Text)
+	if !read {
+		return DeliveryRetry, "wrapper unreachable — the session inbox could not be read"
+	}
+	if ok {
 		return inboxVerdict(item, needsProof)
 	}
 	return c.post(ctx, target, delivery, message, needsProof)
@@ -216,23 +269,27 @@ func (c *inboxCarrier) answeredElsewhere(
 }
 
 // earlier returns the inbox item of an attempt that was not settled: by its id, or,
-// when no response had arrived, by its text.
+// when no response had arrived, by its text. read is false when an inbox could not be
+// read; the caller must then send nothing, because the line may be in there.
 func (c *inboxCarrier) earlier(
 	ctx context.Context,
 	ids []string,
 	delivery *PaneDelivery,
 	line string,
-) (SessionInboxItem, bool) {
+) (item SessionInboxItem, ok bool, read bool) {
 	if delivery.InboxItemID == "" && delivery.PendingLine != line {
-		return SessionInboxItem{}, false
+		return SessionInboxItem{}, false, true
 	}
 	for index := len(ids) - 1; index >= 0; index-- {
-		items, _ := c.inbox.Items(ctx, ids[index])
-		if item, ok := pendingOrDone(items, delivery.InboxItemID, line); ok {
-			return item, true
+		items, itemsRead := c.inbox.Items(ctx, ids[index])
+		if !itemsRead {
+			return SessionInboxItem{}, false, false
+		}
+		if found, foundOk := pendingOrDone(items, delivery.InboxItemID, line); foundOk {
+			return found, true, true
 		}
 	}
-	return SessionInboxItem{}, false
+	return SessionInboxItem{}, false, true
 }
 
 // pendingOrDone returns the newest item with the id, or with the text when id is
