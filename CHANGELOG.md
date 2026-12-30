@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.189.0
 
 - feat: **every message to a tab goes through the session inbox of claude-wrapper; the controller types none itself.** Two jobs of the controller could type into the same input box at once, their lines joined and neither was submitted. Board answers, gate and wake lines and the compact commands are now posted to `POST /api/1.0/sessions/{id}/inbox`, where claude-wrapper delivers one at a time and proves each one from the session's transcript. A board answer counts as delivered only then. There is no fallback to typing: when claude-wrapper does not answer, the attempt is repeated under the same `answer_id`. A continued session is addressed by the id it goes on under, and an answer one of its other ids already has is not posted again. The menu arm still presses keys and takes the wrapper's typing turn meanwhile. Needs a claude-wrapper with the tab inbox and the typing turn (`docs/attention-item-timeline.md` § Messages to a tab go through the session inbox)
 
