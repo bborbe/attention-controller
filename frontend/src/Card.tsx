@@ -9,6 +9,7 @@ import {
   answerFailureMessage,
   boardViewOf,
   isDimmed,
+  isItemNotOpen,
   isStoreHeld,
   recordAnswer,
   recordClient,
@@ -331,6 +332,8 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         text: `${acknowledged ? "Acknowledge" : "Clear"} failed - HTTP ${res.status} - ${body}`,
         error: true,
       });
+      // A refused close can mean the card is stale; the re-read settles it.
+      if (res.status === 404 || res.status === 409) onChanged();
     } catch (err) {
       setNote({ text: `${acknowledged ? "Acknowledge" : "Clear"} failed - ${String(err)}`, error: true });
     }
@@ -355,7 +358,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         await closeCard(false);
         return;
       }
-      setNote({ text: `Hide failed - HTTP ${res.status} - ${await res.text()}`, error: true });
+      const body = await res.text();
+      // The item left the open state underneath this page: the card is stale, so
+      // re-read the board instead of leaving a card no control can remove.
+      if (isItemNotOpen(res.status, body)) {
+        setNote(null);
+        onClosed("This card was no longer open. Refreshing the board.", false);
+        onChanged();
+        return;
+      }
+      setNote({ text: `Hide failed - HTTP ${res.status} - ${body}`, error: true });
     } catch (err) {
       setNote({ text: `Hide failed - ${String(err)}`, error: true });
     }

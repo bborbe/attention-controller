@@ -115,7 +115,7 @@ func NewAttentionBoardReadHandler(
 				var recordCards map[pkg.ItemID]recordCardInfo
 				if options.records != nil && options.recordProjector != nil {
 					recordItems, cards, recordErr := recordBoardItems(
-						ctx, items, options.records, options.recordProjector,
+						ctx, store, items, options.records, options.recordProjector,
 						options.questionEnded,
 					)
 					if recordErr != nil {

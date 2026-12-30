@@ -5,7 +5,9 @@
 package handler_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -120,6 +122,59 @@ var _ = Describe("AttentionBoardReadHandler record cards whose question ended", 
 		}
 		return out
 	}
+
+	Context("whose question has a closed store item", func() {
+		const text = "you run: Enter in pane 208"
+		closedAs := func(questionID string, reason pkg.CloseReason) {
+			store.HistoryStub = func(
+				_ context.Context, _ int, _ int, filters ...pkg.HistoryFilter,
+			) (pkg.Items, error) {
+				Expect(filters).To(HaveLen(1))
+				Expect(filters[0].Producers).To(Equal([]pkg.ProducerID{sessionID}))
+				if filters[0].QuestionID != questionID {
+					return pkg.Items{}, nil
+				}
+				return pkg.Items{{
+					ItemID:      "closed-item",
+					QuestionID:  questionID,
+					State:       pkg.ClosedState,
+					CloseReason: reason,
+				}}, nil
+			}
+		}
+
+		It("omits a repeat the store closed as a redundant re-raise", func() {
+			records.ListReturns(pkg.SessionRecords{
+				choiceRecord("q-repeat", text, "2026-12-25T19:59:00Z"),
+			}, nil)
+			closedAs("q-repeat", pkg.RedundantReraiseCloseReason)
+			Expect(questionIDs(readBoard(nil))).To(BeEmpty())
+		})
+
+		It("keeps a new question of the same session", func() {
+			records.ListReturns(pkg.SessionRecords{
+				choiceRecord("q-new", "Which color?", "2026-12-25T19:59:00Z"),
+			}, nil)
+			closedAs("q-repeat", pkg.RedundantReraiseCloseReason)
+			Expect(questionIDs(readBoard(nil))).To(HaveKey("q-new"))
+		})
+
+		It("keeps a question closed for any other reason", func() {
+			records.ListReturns(pkg.SessionRecords{
+				choiceRecord("q-other", text, "2026-12-25T19:59:00Z"),
+			}, nil)
+			closedAs("q-other", pkg.NotOpenQuestionCloseReason)
+			Expect(questionIDs(readBoard(nil))).To(HaveKey("q-other"))
+		})
+
+		It("keeps the card when the history cannot be read", func() {
+			records.ListReturns(pkg.SessionRecords{
+				choiceRecord("q-unread", text, "2026-12-25T19:59:00Z"),
+			}, nil)
+			store.HistoryReturns(nil, errors.New("history unavailable"))
+			Expect(questionIDs(readBoard(nil))).To(HaveKey("q-unread"))
+		})
+	})
 
 	It("omits a record card whose menu was cancelled", func() {
 		// The record still holds the question open — a cancelled menu emits no

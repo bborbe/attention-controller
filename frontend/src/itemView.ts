@@ -154,6 +154,18 @@ export function recordClient(item: Item): string {
   return rendered;
 }
 
+// isItemNotOpen reports a refusal the store gives only when the item is no
+// longer open, which on the board means the rendered card is stale.
+export function isItemNotOpen(status: number, body: string): boolean {
+  if (status !== 409) return false;
+  try {
+    const envelope = JSON.parse(body) as { error?: { code?: string } } | null;
+    return envelope?.error?.code === "ITEM_NOT_OPEN";
+  } catch {
+    return false;
+  }
+}
+
 // answerFailureMessage reads the store's error envelope; a stale card (the item
 // moved underneath the page) gets the operator-facing line, anything else the
 // raw body.
