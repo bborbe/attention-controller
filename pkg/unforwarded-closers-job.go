@@ -108,61 +108,23 @@ func (j *UnforwardedClosersJob) RunOnce(ctx context.Context) UnforwardedScan {
 	return result
 }
 
-// post re-presents one lost gate on the operator's board.
+// post lists one lost gate on the job's own output — no operator card.
 //
-// ⚠️ A finding whose session is no longer live is logged and NOT carded. The
-// card would outlive the session that asked (a 24 h deadline, or one scan cycle
-// once `reconcile` runs), but its answer can only be delivered back to the
-// session that asked — and that session has exited, so the card is a decision
-// the operator can only dismiss.
-// Measured 2026-11-16: 601 such cards from 112 sessions, none of whose sessions
-// could answer. The check is a FILTER, not a disable: a live session's lost gate
-// is still re-presented, which is what keeps the arm a recovery path rather than
-// a silence. A nil checker fails open (see NewUnforwardedClosersJob), and
-// `IsLive` itself fails open on an unreadable registry, so neither can suppress
-// a gate that might still be answerable.
-//
-// The dedup key is the local item id, so a repeated scan of the same window
-// re-posts nothing while the card stays open: one lost gate, one card. A failed
-// post is logged, never swallowed — a silent failure here would look exactly
-// like a clean scan.
+// A re-presentation card is two-way (it only re-shows or drops a lost closer;
+// no action follows an answer), so the finding is a list entry the operator can
+// read on request in the job's cycle output instead of a card
+// ([[Script-Raised Cards Stop Asking the Operator Two-Way Questions]]).
+// One line per finding names its item, session, kind, why and the closer text.
 func (j *UnforwardedClosersJob) post(ctx context.Context, finding UnforwardedFinding) {
-	if j.store == nil {
-		return
-	}
-	if j.liveness != nil && !j.liveness.IsLive(ctx, finding.Session) {
-		j.logf(
-			"job=%s action=skip_dead_session item=%s session=%s",
-			UnforwardedClosersJobName,
-			finding.Item,
-			firstEight(finding.Session),
-		)
-		return
-	}
-	expiresAt := j.now.Now().Add(libtime.Duration(unforwardedClosersCardTTL))
-	item, err := j.store.Push(ctx, UnforwardedPushRequest(finding, expiresAt))
-	if err != nil {
-		j.logf(
-			"job=%s action=post_error item=%s error=%v",
-			UnforwardedClosersJobName,
-			finding.Item,
-			err,
-		)
-		return
-	}
-	if item == nil {
-		j.logf(
-			"job=%s action=post_error item=%s error=store returned no item",
-			UnforwardedClosersJobName,
-			finding.Item,
-		)
-		return
-	}
+	_ = ctx
 	j.logf(
-		"job=%s action=post item=%s card=%s",
+		"job=%s action=listed item=%s session=%s kind=%s why=%s ask=%q",
 		UnforwardedClosersJobName,
 		finding.Item,
-		item.ItemID,
+		firstEight(finding.Session),
+		finding.Kind,
+		finding.Why,
+		finding.Ask,
 	)
 }
 
