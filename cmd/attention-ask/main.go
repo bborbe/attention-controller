@@ -720,6 +720,12 @@ func runPost(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "REFUSED: %s\n", managerSettleableRefusal)
 		return 2
 	}
+	if !pa.force {
+		if refusal := managerTwoWayRefusal(body.Payload, pa.dedupKey, body.ProducerID); refusal != "" {
+			fmt.Fprintf(out, "REFUSED: %s\n", refusal)
+			return 2
+		}
+	}
 	if refusal := paneAskRefusal(pa.payload, pa.context); refusal != "" {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
 		return 2

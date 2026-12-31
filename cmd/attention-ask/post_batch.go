@@ -43,6 +43,10 @@ func runPostBatch(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
 		return 2
 	}
+	if refusal := managerTwoWayRefusal(payload, a.dedupKey, pid); refusal != "" {
+		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
+		return 2
+	}
 	expires, refusal := expiresAtOrDefault(a.expiresAt)
 	if refusal != "" {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)

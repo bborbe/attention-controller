@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **`attention-ask post` and `post-batch` refuse a manager's two-way question and tell the manager to decide it itself.** The guard calls `claude-wrapper manager-pick-guard --payload … --dedup-key …` (pkg/pickguard in bborbe/claude-supervisor) for a manager session (same `manager-menu-guard` manager rule as the manager-settleable guard) and refuses a card whose question class is one of the six two-way classes (`start-session`, `raise-task`, `close-defer-retire`, `apply-page-edits`, `process-next-step`, `recheck-poll`) with `REFUSED: this card asks a two-way question (<class>): decide it yourself and record the decision …; no board card. Re-run with --force if the card is deliberate.` Fails open on every failure path (no wrapper, not a manager, any query error). `cmd/attention-ask/post_pick_guard.go`, `cmd/attention-ask/main.go`, `cmd/attention-ask/post_batch.go`. Task: c57f964c-af58-42e7-84cf-89ffa2982b93
+
 ## v0.189.3
 
 - fix: **the unforwarded-closers job lists a lost gate as a log line instead of raising an operator card.** The re-presentation card was two-way (it only re-shows or drops a lost closer; no action follows an answer), so `UnforwardedClosersJob.post` now writes `action=listed item=… session=… kind=… why=… ask=…` and pushes no item; the reconciler still closes any card minted before this change. `pkg/unforwarded-closers-job.go`, `pkg/unforwarded-closers_test.go`. Task: ec23ce5a-2a29-4304-9c6b-6a5aa1737ded
