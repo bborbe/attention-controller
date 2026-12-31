@@ -70,7 +70,7 @@ func managerTwoWayRefusal(payload, dedupKey, producerID string) string {
 	if !isManagerSession(binary, producerID) {
 		return ""
 	}
-	decision, err := queryPickGuard(binary, payload, dedupKey)
+	decision, err := queryPickGuard(binary, payload, dedupKey, producerID)
 	if err != nil {
 		warnManagerGuard(fmt.Sprintf("pick guard raised (%v) — card allowed", err))
 		return ""
@@ -88,17 +88,19 @@ func managerTwoWayRefusal(payload, dedupKey, producerID string) string {
 
 // pickGuardStdin is the JSON body manager-pick-guard reads on stdin.
 type pickGuardStdin struct {
-	Payload  string `json:"payload"`
-	DedupKey string `json:"dedup_key"`
+	Payload   string `json:"payload"`
+	DedupKey  string `json:"dedup_key"`
+	SessionID string `json:"session_id"`
+	Site      string `json:"site"`
 }
 
 // queryPickGuard runs `claude-wrapper manager-pick-guard` with the card on
 // stdin (never as an argv value, so card text stays out of the process list)
 // and parses its JSON Decision.
-func queryPickGuard(binary, payload, dedupKey string) (pickGuardDecision, error) {
+func queryPickGuard(binary, payload, dedupKey, producerID string) (pickGuardDecision, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pickGuardTimeout)
 	defer cancel()
-	body, err := json.Marshal(pickGuardStdin{Payload: payload, DedupKey: dedupKey})
+	body, err := json.Marshal(pickGuardStdin{Payload: payload, DedupKey: dedupKey, SessionID: producerID, Site: "attention-ask"})
 	if err != nil {
 		return pickGuardDecision{}, berrors.Errorf(context.Background(), "%v", err)
 	}
