@@ -431,6 +431,44 @@ var _ = Describe("transcript reader", func() {
 	})
 
 	Describe("CommandTurnCompleted", func() {
+		It("accepts a compact_boundary as /compact's completion record", func() {
+			// `/compact` is a local command and emits no turn_duration: the
+			// compact_boundary is its completion record (9b4cdc8c: /compact
+			// 00:58:16Z, compact_boundary 00:59:07Z, no turn_duration).
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>"}}`+"\n"+
+					`{"type":"system","subtype":"compact_boundary"}`+"\n",
+			)
+			Expect(reader.CommandTurnCompleted(sessionID, "/compact", nil)).To(BeTrue())
+		})
+
+		It("does not count a command turn recorded before the byte mark", func() {
+			// The earlier attempt's command record and turn_duration sit just
+			// before the mark; the read must start AT the mark, not in the 4 KiB
+			// backup window, or that earlier turn would satisfy this gate.
+			before := `{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}` + "\n" +
+				`{"type":"system","subtype":"turn_duration"}` + "\n"
+			after := `{"type":"system","subtype":"turn_duration"}` + "\n"
+			writeTranscript(root, sessionID, before+after)
+			mark := int64(len(before))
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", &mark),
+			).To(BeFalse())
+		})
+
+		It("counts a command turn recorded after the byte mark", func() {
+			before := `{"type":"user"}` + "\n"
+			after := `{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}` + "\n" +
+				`{"type":"system","subtype":"turn_duration"}` + "\n"
+			writeTranscript(root, sessionID, before+after)
+			mark := int64(len(before))
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", &mark),
+			).To(BeTrue())
+		})
+
 		It("reports false while the command's turn is still running", func() {
 			writeTranscript(
 				root,

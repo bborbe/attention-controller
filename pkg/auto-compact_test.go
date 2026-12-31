@@ -146,6 +146,12 @@ var _ = Describe("auto compact", func() {
 		appendTranscriptRecords(transcriptPath, completeCommandRecords(command), modified)
 	}
 
+	// compactCommand appends `/compact`'s own command record. Its completion is
+	// the `compact_boundary` appended separately.
+	compactCommand := func(modified stdtime.Time) {
+		appendTranscriptRecords(transcriptPath, compactCommandRecords(), modified)
+	}
+
 	// driveTrio runs the three commands to delivery, advancing the clock past
 	// the quiet window and writing the compaction boundary `/compact` produces.
 	driveTrio := func(j pkg.CompactTrioJob) {
@@ -156,7 +162,7 @@ var _ = Describe("auto compact", func() {
 			case 0:
 				completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 			case 1:
-				completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+				compactCommand(now.Add(-2 * stdtime.Minute))
 				appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 			}
 		}
@@ -370,7 +376,7 @@ var _ = Describe("auto compact", func() {
 			completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 			Expect(job.AdvanceOnce(ctx)).To(Succeed())
 			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-			completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+			compactCommand(now.Add(-2 * stdtime.Minute))
 
 			// The compaction drops the token count below the threshold: the
 			// crossing job re-arms and asks the book to clear. The running entry
@@ -533,7 +539,7 @@ var _ = Describe("auto compact", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 		now = now.Add(pkg.CompactTrioQuiet)
 		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
@@ -552,7 +558,7 @@ var _ = Describe("auto compact", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 
 		// An approved compact card for the same session arrives mid-sequence.
 		answered := libtime.DateTime(now)
@@ -873,7 +879,7 @@ var _ = Describe("auto compact", func() {
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 
 		now = now.Add(pkg.CompactTrioQuiet)
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
@@ -966,7 +972,7 @@ var _ = Describe("auto compact", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
@@ -1051,7 +1057,7 @@ var _ = Describe("auto compact", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
@@ -1318,7 +1324,7 @@ var _ = Describe("auto compact", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 
 		// The controller restarts while the card owns the claimed running entry:
 		// the claim is durable, so the card stays the owner and the auto path
@@ -1341,7 +1347,7 @@ var _ = Describe("auto compact", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		now = now.Add(pkg.CompactTrioQuiet)
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // post-compact
 		state, ok = readState()

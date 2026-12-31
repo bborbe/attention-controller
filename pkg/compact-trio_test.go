@@ -133,6 +133,13 @@ func completeCommandRecords(command string) string {
 		`{"type":"system","subtype":"turn_duration"}` + "\n"
 }
 
+// compactCommandRecords is the `/compact` local command's own record. It emits
+// no `turn_duration` — its completion record is the `compact_boundary` the
+// compaction writes.
+func compactCommandRecords() string {
+	return `{"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>"}}` + "\n"
+}
+
 // appendBoundaryRecord appends one `compact_boundary` record.
 func appendBoundaryRecord(path string, modified stdtime.Time) {
 	appendTranscriptRecords(
@@ -172,6 +179,12 @@ var _ = Describe("compact trio", func() {
 	// turn_duration. A real session writes them after the command is typed.
 	completeCommand := func(command string, modified stdtime.Time) {
 		appendTranscriptRecords(transcriptPath, completeCommandRecords(command), modified)
+	}
+
+	// compactCommand appends `/compact`'s own command record. Its completion is
+	// the `compact_boundary` appended separately.
+	compactCommand := func(modified stdtime.Time) {
+		appendTranscriptRecords(transcriptPath, compactCommandRecords(), modified)
 	}
 
 	// appendBoundary appends one `compact_boundary` record.
@@ -237,7 +250,7 @@ var _ = Describe("compact trio", func() {
 			case 0:
 				completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 			case 1:
-				completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+				compactCommand(now.Add(-2 * stdtime.Minute))
 				appendBoundary(now.Add(-2 * stdtime.Minute))
 			}
 		}
@@ -333,7 +346,7 @@ var _ = Describe("compact trio", func() {
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 
 		// No new boundary yet: `post-compact` is withheld.
 		now = now.Add(pkg.CompactTrioQuiet)
@@ -357,7 +370,7 @@ var _ = Describe("compact trio", func() {
 		carrier.queueing = true
 		advance()
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-		completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 
 		// It runs before the job asks again. A session that is busy must not stop the
 		// job from asking, and the new boundary is not one from before.
@@ -402,7 +415,7 @@ var _ = Describe("compact trio", func() {
 			completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
 			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-			completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+			compactCommand(now.Add(-2 * stdtime.Minute))
 
 			// The boundary never arrives; the wait ceiling passes.
 			now = now.Add(pkg.CompactTrioBoundaryCeiling + stdtime.Second)
@@ -495,7 +508,7 @@ var _ = Describe("compact trio", func() {
 			case 0:
 				completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 			case 1:
-				completeCommand(pkg.CompactTrioCommands[1], now.Add(-2*stdtime.Minute))
+				compactCommand(now.Add(-2 * stdtime.Minute))
 				appendBoundary(now.Add(-2 * stdtime.Minute))
 			}
 		}

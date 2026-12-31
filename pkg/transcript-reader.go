@@ -128,9 +128,11 @@ type TranscriptReader interface {
 
 	// CommandTurnCompleted reports whether the transcript proves the command's
 	// own turn started AND finished: the harness's
-	// `<command-name><command></command-name>` record is present and a
-	// `turn_duration` record follows it. since is the byte mark taken just
-	// before the command was typed; a nil mark reads the narrow tail.
+	// `<command-name><command></command-name>` record is present at or after
+	// since and a completion record follows it — a `turn_duration`, or a
+	// `compact_boundary` for `/compact`, which emits no `turn_duration`.
+	// since is the byte mark taken just before the command was typed; a nil
+	// mark reads the narrow tail.
 	//
 	// ⚠️ The quiet window alone is not proof: right after a command is typed the
 	// new turn is not written yet, so the old silence still satisfies
