@@ -1362,6 +1362,14 @@ func (j *compactTrioJob) gateOpen(
 		) {
 			return false, "previous command not finished"
 		}
+	} else if command, unfinished := j.transcripts.UnfinishedCommand(
+		sessionID,
+		CompactTrioCommands,
+	); unfinished {
+		// ⚠️ A controller restart mid-sequence has no byte mark: the transcript
+		// tail is the only proof, and without this check the restarted job would
+		// type prepare-compact into the turn that is still running.
+		return false, "previous command not finished: " + command
 	}
 	if j.writer.ComposerState(ctx, pane) != ComposerEmpty {
 		return false, "composer not empty"

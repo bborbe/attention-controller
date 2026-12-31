@@ -1342,9 +1342,17 @@ var _ = Describe("auto compact", func() {
 		state, ok := readState()
 		Expect(ok).To(BeTrue())
 		Expect(state).To(Equal(pkg.AutoCompactRunning), "the card still owns the entry")
+		// The interrupted /compact turn is unfinished: the restarted job has no
+		// mark and types nothing until the transcript shows it completed.
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 
+		// The interrupted /compact finished; the restarted job resumes from the
+		// first command.
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact
 		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
+		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		now = now.Add(pkg.CompactTrioQuiet)
 		compactCommand(now.Add(-2 * stdtime.Minute))

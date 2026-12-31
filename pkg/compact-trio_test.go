@@ -295,6 +295,36 @@ var _ = Describe("compact trio", func() {
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 	})
 
+	It("TestTrioAfterARestartWaitsForAnUnfinishedCommand — a restart does not retype into a running turn", func() {
+		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+
+		// The previous process sent prepare-compact and its turn is still
+		// running: the transcript carries the command record with no completion
+		// record after it.
+		appendTranscriptRecords(
+			transcriptPath,
+			`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n",
+			now.Add(-2*stdtime.Minute),
+		)
+
+		// A restarted job has no in-memory progress: the transcript is the only
+		// proof of the previous command's turn.
+		restarted := pkg.NewCompactTrioJob(
+			store, carrier, writer, transcripts, pkg.CompactTrioInterval, clock,
+		)
+		Expect(restarted.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty())
+
+		// The turn finishes: the restarted job may type again.
+		appendTranscriptRecords(
+			transcriptPath,
+			"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(restarted.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+	})
+
 	It("TestTrioWaitsForABusyComposer — nothing is typed into a composer holding text", func() {
 		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
 		writer.composer = pkg.ComposerBusy

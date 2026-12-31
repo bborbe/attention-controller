@@ -7,7 +7,6 @@ package pkg
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"strings"
 )
@@ -18,11 +17,17 @@ import (
 // ⚠️ Fail-closed: an absent or unreadable transcript reports false, so a
 // caller withholds rather than typing into a turn it cannot see.
 //
-// ⚠️ The read starts AT the mark, not at the 4 KiB backup window
+// ⚠️ The scan starts AT the mark, not at the 4 KiB backup window
 // readTranscriptWindow allows: a record written before the mark belongs to an
 // earlier attempt, and reading it would let that attempt's command turn
 // satisfy this gate (the restart path re-takes the mark and re-sends
 // prepare-compact).
+//
+// ⚠️ The scan is incremental and has no fixed window: it reads from the mark to
+// the end of the file in appended chunks, so a turn larger than any cap still
+// finds its completion record, and each 2 s poll reads only the bytes appended
+// since the last one. The state is dropped when the file shrinks below the
+// scan, or when the command or the mark changes.
 func (r *transcriptReader) CommandTurnCompleted(
 	sessionID string,
 	command string,
@@ -32,85 +37,166 @@ func (r *transcriptReader) CommandTurnCompleted(
 	if path == "" {
 		return false
 	}
-	raw, ok := readTranscriptWindowFromMark(path, since)
-	if !ok {
+	return r.commandTurnCompletedAt(path, command, since)
+}
+
+// commandTurnCompletedAt is CommandTurnCompleted against a resolved path.
+func (r *transcriptReader) commandTurnCompletedAt(
+	path string,
+	command string,
+	since *int64,
+) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		r.forgetCommandScan(path)
 		return false
 	}
-	return transcriptCommandTurnCompleted(raw, command)
-}
-
-// readTranscriptWindowFromMark reads the transcript from the byte mark itself.
-// A nil or zero mark reads the narrow tail, the same as readTranscriptWindow.
-//
-// ⚠️ A transcript that shrank below the mark was replaced or rotated, so the
-// mark belongs to another file: the narrow tail is read instead of reporting a
-// window that can never contain the completion.
-//
-// ⚠️ A turn longer than the cap keeps the TAIL of the range, so the completion
-// record is visible; the command record is then only in the window when the
-// turn is shorter than the cap, so a longer turn fails closed.
-func readTranscriptWindowFromMark(path string, since *int64) ([]byte, bool) {
-	if since == nil || *since <= 0 {
-		return readTranscriptWindow(path, since)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, false
-	}
 	size := info.Size()
-	if *since > size {
-		return readTranscriptWindow(path, nil)
+	start := size - transcriptReaderTailBytes
+	if since != nil && *since > 0 {
+		start = *since
+		if start > size {
+			// The transcript shrank below the mark: it was replaced or rotated,
+			// so the mark belongs to another file. Read the narrow tail instead.
+			start = size - transcriptReaderTailBytes
+		}
 	}
-	if *since == size {
-		// Nothing was written since the mark.
-		return nil, true
+	if start < 0 {
+		start = 0
 	}
-	start := *since
-	if size-start > transcriptReaderScanMaxBytes {
-		start = size - transcriptReaderScanMaxBytes
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.commandScans == nil {
+		r.commandScans = map[string]*commandTurnScan{}
 	}
-	if _, err := file.Seek(start, 0); err != nil {
-		return nil, false
+	state, ok := r.commandScans[path]
+	if !ok || state.command != command || state.start != start || state.offset > size {
+		state = &commandTurnScan{command: command, start: start, offset: start}
+		r.commandScans[path] = state
 	}
-	buf := make([]byte, size-start)
-	// ⚠️ io.ReadFull, not a single Read: a short read would silently truncate
-	// the window and hide the completion record.
-	n, err := io.ReadFull(file, buf)
-	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		return nil, false
+	if state.done {
+		return true
 	}
-	return buf[:n], true
+	if size > state.offset {
+		delta, ok := r.readDelta(path, state.offset, size)
+		if !ok {
+			delete(r.commandScans, path)
+			return false
+		}
+		scanCommandDelta(state, delta)
+		state.offset = size
+	}
+	return state.done
 }
 
-// transcriptCommandTurnCompleted reports whether raw carries the command's own
-// prompt record and a completion record after it (`turn_duration`, or a
-// `compact_boundary` for `/compact`).
-//
-// ⚠️ Only a USER record whose message content is the `<command-name>` string
-// counts as the command's start: the same text also occurs inside tool output
-// and quoted prose, and a match there would prove a turn that never started.
-func transcriptCommandTurnCompleted(raw []byte, command string) bool {
-	marker := "<command-name>" + command + "</command-name>"
-	started := false
-	for _, chunk := range bytes.Split(raw, []byte("\n")) {
+// commandTurnScan is the incremental state of one CommandTurnCompleted scan.
+type commandTurnScan struct {
+	command string
+	// start is where the scan began: the byte mark, or the tail start for a nil
+	// mark.
+	start int64
+	// offset is how far the transcript has been scanned.
+	offset int64
+	// started is true once the command's own `<command-name>` record was seen.
+	started bool
+	// done is true once a completion record followed the command record.
+	done bool
+	// carry holds a trailing partial line, completed by the next delta.
+	carry []byte
+}
+
+// scanCommandDelta continues the scan over the bytes appended since the last
+// poll. Only complete lines are judged; a trailing partial line is carried to
+// the next call.
+func scanCommandDelta(state *commandTurnScan, delta []byte) {
+	data := delta
+	if len(state.carry) > 0 {
+		data = append(append([]byte(nil), state.carry...), delta...)
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		state.carry = append([]byte(nil), lines[len(lines)-1]...)
+		lines = lines[:len(lines)-1]
+	} else {
+		state.carry = nil
+	}
+	marker := "<command-name>" + state.command + "</command-name>"
+	for _, chunk := range lines {
 		chunk = bytes.TrimSpace(chunk)
 		if len(chunk) == 0 {
 			continue
 		}
-		if !started {
-			started = transcriptRecordStartsCommand(chunk, marker)
+		if !state.started {
+			state.started = transcriptRecordStartsCommand(chunk, marker)
 			continue
 		}
-		if transcriptRecordEndsTurn(chunk, command) {
-			return true
+		if transcriptRecordEndsTurn(chunk, state.command) {
+			state.done = true
+			return
 		}
 	}
-	return false
+}
+
+// forgetCommandScan drops a scan's state, so the next call starts over.
+func (r *transcriptReader) forgetCommandScan(path string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.commandScans, path)
+}
+
+// UnfinishedCommand reports whether the transcript tail carries one of the
+// given commands' own `<command-name>` record with no completion record after
+// it, and which command it is.
+//
+// ⚠️ It is the restart's proof: a controller that restarted mid-sequence has no
+// byte mark, and without this check the restarted job would type
+// prepare-compact into the turn that is still running.
+func (r *transcriptReader) UnfinishedCommand(
+	sessionID string,
+	commands []string,
+) (string, bool) {
+	path := r.Path(sessionID)
+	if path == "" {
+		return "", false
+	}
+	raw, ok := readTranscriptWindow(path, nil)
+	if !ok {
+		return "", false
+	}
+	return transcriptUnfinishedCommand(raw, commands)
+}
+
+// transcriptUnfinishedCommand reports whether raw carries a command record with
+// no completion record after it, and which command it is.
+func transcriptUnfinishedCommand(raw []byte, commands []string) (string, bool) {
+	lines := bytes.Split(raw, []byte("\n"))
+	lastCommand := ""
+	lastIndex := -1
+	for i, chunk := range lines {
+		chunk = bytes.TrimSpace(chunk)
+		if len(chunk) == 0 {
+			continue
+		}
+		for _, command := range commands {
+			if transcriptRecordStartsCommand(chunk, "<command-name>"+command+"</command-name>") {
+				lastCommand = command
+				lastIndex = i
+			}
+		}
+	}
+	if lastIndex < 0 {
+		return "", false
+	}
+	for _, chunk := range lines[lastIndex+1:] {
+		chunk = bytes.TrimSpace(chunk)
+		if len(chunk) == 0 {
+			continue
+		}
+		if transcriptRecordEndsTurn(chunk, lastCommand) {
+			return "", false
+		}
+	}
+	return lastCommand, true
 }
 
 // transcriptRecordStartsCommand reports whether the record is a user record
