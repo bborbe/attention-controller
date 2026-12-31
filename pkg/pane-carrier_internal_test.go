@@ -294,6 +294,12 @@ type fakeTranscriptReader struct {
 	// markSessionID scripts the newest session in the continuation chain: a
 	// session absent from the map is its own newest session.
 	markSessionID map[string]string
+	// commandTurnCompleted scripts CommandTurnCompleted: session id → command →
+	// whether the command's own turn is proven to have finished.
+	commandTurnCompleted map[string]map[string]bool
+	// unfinishedCommand scripts UnfinishedCommand: session id → the command
+	// name whose turn is still unfinished.
+	unfinishedCommand map[string]string
 }
 
 // PollAnswered reports the scripted pointer-poll read, or false for a session
@@ -366,6 +372,21 @@ func (f *fakeTranscriptReader) HoldsLine(sessionID string, line string, since *i
 func (f *fakeTranscriptReader) TurnEnded(sessionID string) bool { return f.turnEnded[sessionID] }
 
 func (f *fakeTranscriptReader) AtPrompt(sessionID string) bool { return f.atPrompt[sessionID] }
+
+func (f *fakeTranscriptReader) CommandTurnCompleted(
+	sessionID string,
+	command string,
+	_ *int64,
+) bool {
+	return f.commandTurnCompleted[sessionID][command]
+}
+
+func (f *fakeTranscriptReader) UnfinishedCommand(
+	sessionID string,
+	_ []string,
+) (string, bool) {
+	return f.unfinishedCommand[sessionID], f.unfinishedCommand[sessionID] != ""
+}
 
 func (f *fakeTranscriptReader) ModifiedAt(sessionID string) (time.Time, bool) {
 	modified, ok := f.modifiedAt[sessionID]
