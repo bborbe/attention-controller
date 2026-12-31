@@ -163,7 +163,7 @@ func queryManagerGuard(binary string, args []string, payload []byte) ([]byte, er
 	ctx, cancel := context.WithTimeout(context.Background(), managerGuardTimeout)
 	defer cancel()
 	argv := append([]string{managerGuardSubcommand}, args...)
-	cmd := exec.CommandContext(ctx, binary, argv...) // #nosec G204 -- fixed binary and literal argv
+	cmd := exec.CommandContext(ctx, binary, argv...) // #nosec G204 G702 -- fixed binary and literal argv
 	if payload != nil {
 		cmd.Stdin = bytes.NewReader(payload)
 	}

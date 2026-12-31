@@ -80,7 +80,7 @@ func queryPickGuard(binary, payload, dedupKey string) (pickGuardDecision, error)
 	if dedupKey != "" {
 		args = append(args, "--dedup-key", dedupKey)
 	}
-	cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 -- fixed binary and literal argv
+	cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 G702 -- fixed binary and literal argv; payload is an argv value, no shell
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
