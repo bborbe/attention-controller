@@ -650,24 +650,23 @@ var _ = Describe("UnforwardedOutcome", func() {
 			job.RunOnce(context.Background())
 
 			lines := recorder.Lines()
-			Expect(lines).To(HaveLen(1))
+			Expect(lines).To(HaveLen(2))
 			Expect(strings.TrimSpace(lines[0])).To(Equal(
 				"job=attention-unforwarded-closers action=scan scanned=1 unforwarded=1",
 			))
+			Expect(lines[1]).To(ContainSubstring("action=listed item=iiiiiiii"))
 		},
 	)
 })
 
-// The card re-presentation the launchd job's `--post` performed. Its own
-// Describe, so the SC2 focus selects exactly its seven specs.
+// The list the job writes for a lost gate — no operator card (two-way).
 var _ = Describe("UnforwardedPosting", func() {
 	It(
-		"pushes one card per finding with a dedup key, an owner liveness ref and the two options",
+		"lists one finding as a log line and raises no card",
 		func() {
 			fixture := newUnforwardedFixture()
 			fixture.openRow("s10", "jjjjjjjj", "question", "", unforwardedNow-600, "Stop")
 			store := &mocks.AttentionStore{}
-			store.PushReturns(&pkg.Item{ItemID: pkg.ItemID("card-1")}, nil)
 			recorder := &unforwardedLogRecorder{}
 			job := pkg.NewUnforwardedClosersJob(
 				fixture.scanner(),
@@ -679,23 +678,15 @@ var _ = Describe("UnforwardedPosting", func() {
 
 			job.RunOnce(context.Background())
 
-			Expect(store.PushCallCount()).To(Equal(1))
-			_, request := store.PushArgsForCall(0)
-			Expect(request.ProducerID).To(Equal(pkg.UnforwardedClosersProducerID))
-			Expect(request.ProducerKind).To(Equal(pkg.CronProducerKind))
-			Expect(request.LivenessRef).To(Equal(pkg.LivenessRef("session:s10")))
-			Expect(request.DedupKey).To(Equal(pkg.DedupKey("unforwarded:jjjjjjjj")))
-			Expect(request.Payload).To(Equal(pkg.Payload("ask for jjjjjjjj")))
-			Expect(request.AnswerMechanism).To(Equal(pkg.MessageAnswerMechanism))
-			Expect(request.Options).To(HaveLen(2))
-			Expect(request.Options[0].Recommended).To(BeTrue())
-			Expect(request.ExpiresAt).NotTo(BeNil())
-			// The scan line plus one post line.
-			Expect(recorder.Lines()).To(HaveLen(2))
+			Expect(store.PushCallCount()).To(Equal(0))
+			lines := recorder.Lines()
+			Expect(lines).To(HaveLen(2))
+			Expect(lines[1]).To(ContainSubstring("action=listed item=jjjjjjjj session=s10"))
+			Expect(lines[1]).To(ContainSubstring(`ask="ask for jjjjjjjj"`))
 		},
 	)
 
-	It("does not push when no store is configured", func() {
+	It("lists a finding when no store is configured too", func() {
 		fixture := newUnforwardedFixture()
 		fixture.openRow("s11", "kkkkkkkk", "question", "", unforwardedNow-600, "Stop")
 		recorder := &unforwardedLogRecorder{}
@@ -703,26 +694,19 @@ var _ = Describe("UnforwardedPosting", func() {
 
 		job.RunOnce(context.Background())
 
-		Expect(recorder.Lines()).To(HaveLen(1))
+		lines := recorder.Lines()
+		Expect(lines).To(HaveLen(2))
+		Expect(lines[1]).To(ContainSubstring("action=listed item=kkkkkkkk"))
 	})
 })
 
-// The session-liveness filter on the mint site.
-//
-// ⚠️ The two halves are deliberately paired. The DEAD spec alone is satisfied by
-// an arm that mints nothing at all — a blanket disable also produces zero cards
-// for a dead session. The LIVE spec is the positive control that proves the arm
-// is still a recovery path: a gate from a session that is still running is
-// re-presented, because that session can still act on the answer. Measured
-// 2026-11-16: 601 cards from 112 sessions, of which the sampled exited ones
-// (2e074f82, e577041e, aa160ccd, 1d2c9896) had no registry entry and the live
-// ones (4314b3f3, 3052a109) did.
+// No card is raised for a lost gate, live session or dead — the list is the
+// recovery path's output.
 var _ = Describe("UnforwardedDeadSession", func() {
-	It("mints a card for a LIVE session's unforwarded gate", func() {
+	It("lists a LIVE session's unforwarded gate with no card", func() {
 		fixture := newUnforwardedFixture()
 		fixture.openRow("live-session", "llllllll", "question", "", unforwardedNow-600, "Stop")
 		store := &mocks.AttentionStore{}
-		store.PushReturns(&pkg.Item{ItemID: pkg.ItemID("card-live")}, nil)
 		liveness := &mocks.SessionLivenessChecker{}
 		liveness.IsLiveReturns(true)
 		recorder := &unforwardedLogRecorder{}
@@ -732,12 +716,13 @@ var _ = Describe("UnforwardedDeadSession", func() {
 
 		job.RunOnce(context.Background())
 
-		Expect(store.PushCallCount()).To(Equal(1))
-		_, sessionID := liveness.IsLiveArgsForCall(0)
-		Expect(sessionID).To(Equal("live-session"))
+		Expect(store.PushCallCount()).To(Equal(0))
+		lines := recorder.Lines()
+		Expect(lines).To(HaveLen(2))
+		Expect(lines[1]).To(ContainSubstring("action=listed item=llllllll"))
 	})
 
-	It("does not mint a card for a session that is no longer live", func() {
+	It("lists a session that is no longer live too, with no card", func() {
 		fixture := newUnforwardedFixture()
 		fixture.openRow("dead-session", "mmmmmmmm", "question", "", unforwardedNow-600, "Stop")
 		store := &mocks.AttentionStore{}
@@ -752,19 +737,16 @@ var _ = Describe("UnforwardedDeadSession", func() {
 
 		Expect(store.PushCallCount()).To(Equal(0))
 		lines := recorder.Lines()
-		// The scan line still reports the loss; the skip line names why it was
-		// not carded. Dropping the count too would hide the loss entirely.
 		Expect(lines).To(HaveLen(2))
 		Expect(lines[0]).To(ContainSubstring("action=scan scanned=1 unforwarded=1"))
-		Expect(lines[1]).To(ContainSubstring("action=skip_dead_session item=mmmmmmmm"))
+		Expect(lines[1]).To(ContainSubstring("action=listed item=mmmmmmmm"))
 	})
 
-	It("cards a live session's gate and skips a dead one in the same scan", func() {
+	It("lists both a live and a dead session's gate in the same scan, no card", func() {
 		fixture := newUnforwardedFixture()
 		fixture.openRow("live-session", "nnnnnnnn", "question", "", unforwardedNow-600, "Stop")
 		fixture.openRow("dead-session", "oooooooo", "question", "", unforwardedNow-600, "Stop")
 		store := &mocks.AttentionStore{}
-		store.PushReturns(&pkg.Item{ItemID: pkg.ItemID("card-1")}, nil)
 		liveness := &mocks.SessionLivenessChecker{}
 		liveness.IsLiveStub = func(_ context.Context, sessionID string) bool {
 			return sessionID == "live-session"
@@ -776,9 +758,11 @@ var _ = Describe("UnforwardedDeadSession", func() {
 
 		job.RunOnce(context.Background())
 
-		Expect(store.PushCallCount()).To(Equal(1))
-		_, request := store.PushArgsForCall(0)
-		Expect(request.DedupKey).To(Equal(pkg.DedupKey("unforwarded:nnnnnnnn")))
+		Expect(store.PushCallCount()).To(Equal(0))
+		lines := recorder.Lines()
+		Expect(lines).To(HaveLen(3))
+		Expect(lines).To(ContainElement(ContainSubstring("action=listed item=nnnnnnnn")))
+		Expect(lines).To(ContainElement(ContainSubstring("action=listed item=oooooooo")))
 	})
 })
 
