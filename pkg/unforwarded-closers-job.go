@@ -21,9 +21,6 @@ const (
 	// unforwardedClosersInterruptClass matches the launchd job's
 	// `--interrupt-class` default.
 	unforwardedClosersInterruptClass InterruptClass = "pick"
-	// unforwardedClosersCardTTL matches attention-ask.py's 24 h default: an
-	// unanswered re-presentation is bounded rather than permanent.
-	unforwardedClosersCardTTL = 24 * time.Hour
 )
 
 // UnforwardedLogf is where the job writes its cycle line. It is a seam rather
