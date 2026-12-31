@@ -225,6 +225,12 @@ type compactTrioProgress struct {
 	markOffset int64
 	// hasMark is false before the first command was sent.
 	hasMark bool
+	// pendingMarkOffset is the transcript byte offset taken just before the
+	// current step's command is typed. It becomes markOffset only when the send
+	// is accepted: a DeliveryRetry/DeliveryBusy sends nothing, and promoting it
+	// there would move the mark past the previous command's own turn.
+	pendingMarkOffset int64
+	hasPendingMark    bool
 }
 
 // mark returns the transcript byte mark of the last sent command, or nil when
@@ -1168,10 +1174,13 @@ func (j *compactTrioJob) prepareStep(
 	}
 	// ⚠️ The transcript mark is taken immediately BEFORE the command is typed, so
 	// the next step's proof that this command's own turn finished reads from
-	// here and cannot be satisfied by an earlier command's turn.
+	// here and cannot be satisfied by an earlier command's turn. It is held as
+	// the PENDING mark and promoted only when the send is accepted (step): a
+	// DeliveryRetry/DeliveryBusy sends nothing, and promoting it there would
+	// move the mark past the previous command's own turn and wedge this step.
 	if offset, ok := j.transcripts.Offset(target.sessionID); ok {
-		progress.markOffset = offset
-		progress.hasMark = true
+		progress.pendingMarkOffset = offset
+		progress.hasPendingMark = true
 	}
 	return true
 }
@@ -1213,6 +1222,13 @@ func (j *compactTrioJob) step(
 		)
 		progress.step++
 		progress.inboxItemID = ""
+		// The send was accepted: the mark taken before typing becomes the bound
+		// the next step's proof reads from.
+		if progress.hasPendingMark {
+			progress.markOffset = progress.pendingMarkOffset
+			progress.hasMark = true
+			progress.hasPendingMark = false
+		}
 		progress.waitingSince = j.currentDateTimeGetter.Now()
 		if progress.step >= len(CompactTrioCommands) {
 			j.finishDelivered(ctx, target, pane)
@@ -1475,6 +1491,7 @@ func (j *compactTrioJob) giveUp(
 	progress.inboxItemID = ""
 	progress.boundaryBefore = 0
 	progress.hasMark = false
+	progress.hasPendingMark = false
 	progress.waitingSince = j.currentDateTimeGetter.Now()
 }
 

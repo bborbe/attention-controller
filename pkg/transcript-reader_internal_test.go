@@ -444,6 +444,33 @@ var _ = Describe("transcript reader", func() {
 			Expect(reader.CommandTurnCompleted(sessionID, "/compact", nil)).To(BeTrue())
 		})
 
+		It("accepts a compact_boundary only for /compact", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n"+
+					`{"type":"system","subtype":"compact_boundary"}`+"\n",
+			)
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", nil),
+			).To(BeFalse())
+		})
+
+		It("reads the narrow tail when the transcript shrank below the mark", func() {
+			// The transcript was replaced or rotated: the mark belongs to another
+			// file, so the narrow tail is read instead of an empty window.
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n"+
+					`{"type":"system","subtype":"turn_duration"}`+"\n",
+			)
+			mark := int64(1 << 20)
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", &mark),
+			).To(BeTrue())
+		})
+
 		It("does not count a command turn recorded before the byte mark", func() {
 			// The earlier attempt's command record and turn_duration sit just
 			// before the mark; the read must start AT the mark, not in the 4 KiB

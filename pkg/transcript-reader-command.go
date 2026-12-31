@@ -7,6 +7,7 @@ package pkg
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
 )
@@ -40,6 +41,14 @@ func (r *transcriptReader) CommandTurnCompleted(
 
 // readTranscriptWindowFromMark reads the transcript from the byte mark itself.
 // A nil or zero mark reads the narrow tail, the same as readTranscriptWindow.
+//
+// ⚠️ A transcript that shrank below the mark was replaced or rotated, so the
+// mark belongs to another file: the narrow tail is read instead of reporting a
+// window that can never contain the completion.
+//
+// ⚠️ A turn longer than the cap keeps the TAIL of the range, so the completion
+// record is visible; the command record is then only in the window when the
+// turn is shorter than the cap, so a longer turn fails closed.
 func readTranscriptWindowFromMark(path string, since *int64) ([]byte, bool) {
 	if since == nil || *since <= 0 {
 		return readTranscriptWindow(path, since)
@@ -54,20 +63,25 @@ func readTranscriptWindowFromMark(path string, since *int64) ([]byte, bool) {
 		return nil, false
 	}
 	size := info.Size()
-	if *since >= size {
+	if *since > size {
+		return readTranscriptWindow(path, nil)
+	}
+	if *since == size {
 		// Nothing was written since the mark.
 		return nil, true
 	}
-	if _, err := file.Seek(*since, 0); err != nil {
+	start := *since
+	if size-start > transcriptReaderScanMaxBytes {
+		start = size - transcriptReaderScanMaxBytes
+	}
+	if _, err := file.Seek(start, 0); err != nil {
 		return nil, false
 	}
-	length := size - *since
-	if length > transcriptReaderScanMaxBytes {
-		length = transcriptReaderScanMaxBytes
-	}
-	buf := make([]byte, length)
-	n, err := file.Read(buf)
-	if err != nil && n == 0 {
+	buf := make([]byte, size-start)
+	// ⚠️ io.ReadFull, not a single Read: a short read would silently truncate
+	// the window and hide the completion record.
+	n, err := io.ReadFull(file, buf)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 		return nil, false
 	}
 	return buf[:n], true
@@ -92,7 +106,7 @@ func transcriptCommandTurnCompleted(raw []byte, command string) bool {
 			started = transcriptRecordStartsCommand(chunk, marker)
 			continue
 		}
-		if transcriptRecordEndsTurn(chunk) {
+		if transcriptRecordEndsTurn(chunk, command) {
 			return true
 		}
 	}
@@ -122,14 +136,17 @@ func transcriptRecordStartsCommand(chunk []byte, marker string) bool {
 }
 
 // transcriptRecordEndsTurn reports whether the record is a command turn's
-// completion record: the harness's `turn_duration`, or a `compact_boundary`.
+// completion record: the harness's `turn_duration`, or — for `/compact` only —
+// a `compact_boundary`.
 //
 // ⚠️ `/compact` is a local command and emits NO `turn_duration`: its
 // `compact_boundary` record is the completion (measured 2026-12-31 on
 // 9b4cdc8c — `/compact` 00:58:16Z, `compact_boundary` 00:59:07Z, no
 // `turn_duration` in between). Requiring a `turn_duration` after `/compact`
-// would keep the post-compact gate closed forever.
-func transcriptRecordEndsTurn(chunk []byte) bool {
+// would keep the post-compact gate closed forever. A boundary is NOT accepted
+// for any other command: a compaction someone else ran is not that command's
+// completion.
+func transcriptRecordEndsTurn(chunk []byte, command string) bool {
 	var record struct {
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
@@ -140,7 +157,10 @@ func transcriptRecordEndsTurn(chunk []byte) bool {
 	if record.Type != "system" {
 		return false
 	}
-	return record.Subtype == "turn_duration" || record.Subtype == "compact_boundary"
+	if record.Subtype == "turn_duration" {
+		return true
+	}
+	return command == "/compact" && record.Subtype == "compact_boundary"
 }
 
 // transcriptQuoteNeedle is the text a transcript record must carry to quote

@@ -272,6 +272,29 @@ var _ = Describe("compact trio", func() {
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
 	})
 
+	It("TestTrioKeepsTheMarkWhenASendIsNotAccepted — a busy tick does not advance the byte mark", func() {
+		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+
+		// prepare-compact is sent and its turn completes.
+		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
+
+		// /compact cannot be typed this tick: another delivery is typing, so
+		// nothing was sent and the mark must not move past prepare-compact's own
+		// turn.
+		carrier.typing = pkg.DeliveryBusy
+		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+
+		// The next tick types it: the gate still sees prepare-compact's own
+		// completed turn.
+		carrier.typing = ""
+		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+	})
+
 	It("TestTrioWaitsForABusyComposer — nothing is typed into a composer holding text", func() {
 		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
 		writer.composer = pkg.ComposerBusy
