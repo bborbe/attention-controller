@@ -126,6 +126,30 @@ type TranscriptReader interface {
 	// caller may only treat a session as safe to type into when this is true.
 	AtPrompt(sessionID string) bool
 
+	// CommandTurnCompleted reports whether the transcript proves the command's
+	// own turn started AND finished: the harness's
+	// `<command-name><command></command-name>` record is present at or after
+	// since and a completion record follows it — a `turn_duration`, or a
+	// `compact_boundary` for `/compact`, which emits no `turn_duration`.
+	// since is the byte mark taken just before the command was typed; a nil
+	// mark reads the narrow tail.
+	//
+	// ⚠️ The quiet window alone is not proof: right after a command is typed the
+	// new turn is not written yet, so the old silence still satisfies
+	// ModifiedAt and the next command goes out 2–9 s later, into a running turn
+	// (measured 2026-12-29: `9b4cdc8c` prepare 00:46:19Z, `/compact` 00:46:22Z,
+	// prepare finished 00:48:10Z).
+	CommandTurnCompleted(sessionID string, command string, since *int64) bool
+
+	// UnfinishedCommand reports whether the transcript tail carries one of the
+	// given commands' own `<command-name>` record with no completion record
+	// after it, and which command it is.
+	//
+	// ⚠️ It is the restart's proof: a controller that restarted mid-sequence has
+	// no byte mark, and without this check the restarted job would type
+	// prepare-compact into the turn that is still running.
+	UnfinishedCommand(sessionID string, commands []string) (string, bool)
+
 	// ModifiedAt returns when the transcript was last written, and whether it
 	// could be read. It never fails: an absent or unreadable transcript reports
 	// false.
@@ -337,6 +361,9 @@ type transcriptReader struct {
 	channelAborts map[string]transcriptChannelAborts
 	// gateEvidence caches one session's gate facts, keyed on (size, mtime).
 	gateEvidence map[string]transcriptGateEvidenceCache
+	// commandScans holds the incremental state of each CommandTurnCompleted
+	// scan, so a 2 s poll reads only the bytes appended since the last one.
+	commandScans map[string]*commandTurnScan
 
 	// statClock is the injected clock of the optional os.Stat cache; nil means
 	// no cache (every GateEvidence call stats the file).
@@ -1844,7 +1871,7 @@ func transcriptRecordQuotes(chunk string, want string) bool {
 		return false
 	}
 	for _, text := range transcriptMessageTexts(record.Message.Content) {
-		if strings.Contains(text, want) {
+		if strings.Contains(text, transcriptQuoteNeedle(want)) {
 			return true
 		}
 	}

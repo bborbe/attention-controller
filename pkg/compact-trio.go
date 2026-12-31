@@ -220,6 +220,27 @@ type compactTrioProgress struct {
 	// inboxItemID is the current step's item in the session inbox, "" before it was
 	// posted. A command waits there until the running turn is over.
 	inboxItemID string
+	// markOffset is the transcript byte offset taken just before the previous
+	// command was typed; it bounds the proof that the command's turn finished.
+	markOffset int64
+	// hasMark is false before the first command was sent.
+	hasMark bool
+	// pendingMarkOffset is the transcript byte offset taken just before the
+	// current step's command is typed. It becomes markOffset only when the send
+	// is accepted: a DeliveryRetry/DeliveryBusy sends nothing, and promoting it
+	// there would move the mark past the previous command's own turn.
+	pendingMarkOffset int64
+	hasPendingMark    bool
+}
+
+// mark returns the transcript byte mark of the last sent command, or nil when
+// none was taken.
+func (p *compactTrioProgress) mark() *int64 {
+	if !p.hasMark {
+		return nil
+	}
+	value := p.markOffset
+	return &value
 }
 
 // Run advances the sequence on every tick until cancellation.
@@ -1151,6 +1172,16 @@ func (j *compactTrioJob) prepareStep(
 		}
 		progress.boundaryBefore = boundaries
 	}
+	// ⚠️ The transcript mark is taken immediately BEFORE the command is typed, so
+	// the next step's proof that this command's own turn finished reads from
+	// here and cannot be satisfied by an earlier command's turn. It is held as
+	// the PENDING mark and promoted only when the send is accepted (step): a
+	// DeliveryRetry/DeliveryBusy sends nothing, and promoting it there would
+	// move the mark past the previous command's own turn and wedge this step.
+	if offset, ok := j.transcripts.Offset(target.sessionID); ok {
+		progress.pendingMarkOffset = offset
+		progress.hasPendingMark = true
+	}
 	return true
 }
 
@@ -1191,6 +1222,13 @@ func (j *compactTrioJob) step(
 		)
 		progress.step++
 		progress.inboxItemID = ""
+		// The send was accepted: the mark taken before typing becomes the bound
+		// the next step's proof reads from.
+		if progress.hasPendingMark {
+			progress.markOffset = progress.pendingMarkOffset
+			progress.hasMark = true
+			progress.hasPendingMark = false
+		}
 		progress.waitingSince = j.currentDateTimeGetter.Now()
 		if progress.step >= len(CompactTrioCommands) {
 			j.finishDelivered(ctx, target, pane)
@@ -1308,6 +1346,30 @@ func (j *compactTrioJob) gateOpen(
 		if boundaries <= progress.boundaryBefore {
 			return false, "no new compaction boundary"
 		}
+	}
+	// ⚠️ A command is sent only once the PREVIOUS command's own turn is proven
+	// to have started and finished in the transcript. The quiet window alone is
+	// not proof: right after a command is typed the new turn is not written yet,
+	// so the old silence still satisfies the mtime check and the next command
+	// went out 2–9 s later, into the running turn (measured 2026-12-29: the
+	// `9b4cdc8c` sequence — prepare 00:46:19Z, `/compact` 00:46:22Z, prepare
+	// finished 00:48:10Z).
+	if progress.step > 0 {
+		if !j.transcripts.CommandTurnCompleted(
+			sessionID,
+			CompactTrioCommands[progress.step-1],
+			progress.mark(),
+		) {
+			return false, "previous command not finished"
+		}
+	} else if command, unfinished := j.transcripts.UnfinishedCommand(
+		sessionID,
+		CompactTrioCommands,
+	); unfinished {
+		// ⚠️ A controller restart mid-sequence has no byte mark: the transcript
+		// tail is the only proof, and without this check the restarted job would
+		// type prepare-compact into the turn that is still running.
+		return false, "previous command not finished: " + command
 	}
 	if j.writer.ComposerState(ctx, pane) != ComposerEmpty {
 		return false, "composer not empty"
@@ -1436,6 +1498,8 @@ func (j *compactTrioJob) giveUp(
 	progress.step = 0
 	progress.inboxItemID = ""
 	progress.boundaryBefore = 0
+	progress.hasMark = false
+	progress.hasPendingMark = false
 	progress.waitingSince = j.currentDateTimeGetter.Now()
 }
 

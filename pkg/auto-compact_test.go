@@ -140,17 +140,30 @@ var _ = Describe("auto compact", func() {
 		return newCompactJobWithBook(pkg.NewAutoCompactBook(bookPath, clock))
 	}
 
+	// completeCommand appends the harness records that prove command's own turn
+	// started and finished.
+	completeCommand := func(command string, modified stdtime.Time) {
+		appendTranscriptRecords(transcriptPath, completeCommandRecords(command), modified)
+	}
+
+	// compactCommand appends `/compact`'s own command record. Its completion is
+	// the `compact_boundary` appended separately.
+	compactCommand := func(modified stdtime.Time) {
+		appendTranscriptRecords(transcriptPath, compactCommandRecords(), modified)
+	}
+
 	// driveTrio runs the three commands to delivery, advancing the clock past
 	// the quiet window and writing the compaction boundary `/compact` produces.
 	driveTrio := func(j pkg.CompactTrioJob) {
 		for i := 0; i < len(pkg.CompactTrioCommands); i++ {
 			Expect(j.AdvanceOnce(ctx)).To(Succeed())
 			now = now.Add(pkg.CompactTrioQuiet)
-			if i == 1 {
-				writeTranscript(
-					"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-					now.Add(-2*stdtime.Minute),
-				)
+			switch i {
+			case 0:
+				completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
+			case 1:
+				compactCommand(now.Add(-2 * stdtime.Minute))
+				appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 			}
 		}
 	}
@@ -360,8 +373,10 @@ var _ = Describe("auto compact", func() {
 			// Step 0: prepare-compact; step 1: /compact.
 			Expect(job.AdvanceOnce(ctx)).To(Succeed())
 			now = now.Add(pkg.CompactTrioQuiet)
+			completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 			Expect(job.AdvanceOnce(ctx)).To(Succeed())
 			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+			compactCommand(now.Add(-2 * stdtime.Minute))
 
 			// The compaction drops the token count below the threshold: the
 			// crossing job re-arms and asks the book to clear. The running entry
@@ -370,10 +385,7 @@ var _ = Describe("auto compact", func() {
 			Expect(crossing.ScanOnce(ctx)).To(Succeed())
 
 			now = now.Add(pkg.CompactTrioQuiet)
-			writeTranscript(
-				"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-				now.Add(-2*stdtime.Minute),
-			)
+			appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 			Expect(job.AdvanceOnce(ctx)).To(Succeed())
 			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 
@@ -524,13 +536,13 @@ var _ = Describe("auto compact", func() {
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
+		compactCommand(now.Add(-2 * stdtime.Minute))
 		now = now.Add(pkg.CompactTrioQuiet)
-		writeTranscript(
-			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // post-compact
 		Expect(carrier.sent).To(HaveLen(6))
 
@@ -543,8 +555,10 @@ var _ = Describe("auto compact", func() {
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 
 		// An approved compact card for the same session arrives mid-sequence.
 		answered := libtime.DateTime(now)
@@ -564,10 +578,7 @@ var _ = Describe("auto compact", func() {
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 
 		now = now.Add(pkg.CompactTrioQuiet)
-		writeTranscript(
-			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "only the auto trio ran")
 
@@ -863,14 +874,13 @@ var _ = Describe("auto compact", func() {
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
 
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 
 		now = now.Add(pkg.CompactTrioQuiet)
-		writeTranscript(
-			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
+		compactCommand(now.Add(-2 * stdtime.Minute))
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 
@@ -959,12 +969,11 @@ var _ = Describe("auto compact", func() {
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
-		writeTranscript(
-			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
+		compactCommand(now.Add(-2 * stdtime.Minute))
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
@@ -1045,12 +1054,11 @@ var _ = Describe("auto compact", func() {
 
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		now = now.Add(pkg.CompactTrioQuiet)
-		writeTranscript(
-			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
+		compactCommand(now.Add(-2 * stdtime.Minute))
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
@@ -1132,6 +1140,7 @@ var _ = Describe("auto compact", func() {
 		Expect(state).To(Equal(pkg.AutoCompactRunning), "the card claimed the pending entry")
 
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 
@@ -1239,6 +1248,7 @@ var _ = Describe("auto compact", func() {
 
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact; claims the entry
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 
@@ -1311,8 +1321,10 @@ var _ = Describe("auto compact", func() {
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact; claims the entry
 		now = now.Add(pkg.CompactTrioQuiet)
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+		compactCommand(now.Add(-2 * stdtime.Minute))
 
 		// The controller restarts while the card owns the claimed running entry:
 		// the claim is durable, so the card stays the owner and the auto path
@@ -1330,14 +1342,21 @@ var _ = Describe("auto compact", func() {
 		state, ok := readState()
 		Expect(ok).To(BeTrue())
 		Expect(state).To(Equal(pkg.AutoCompactRunning), "the card still owns the entry")
+		// The interrupted /compact turn is unfinished: the restarted job has no
+		// mark and types nothing until the transcript shows it completed.
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
 
+		// The interrupted /compact finished; the restarted job resumes from the
+		// first command.
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact
+		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // /compact
 		now = now.Add(pkg.CompactTrioQuiet)
-		writeTranscript(
-			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
+		compactCommand(now.Add(-2 * stdtime.Minute))
+		appendBoundaryRecord(transcriptPath, now.Add(-2*stdtime.Minute))
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // post-compact
 		state, ok = readState()
 		Expect(ok).To(BeTrue())
