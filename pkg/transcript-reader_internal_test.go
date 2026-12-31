@@ -288,6 +288,25 @@ var _ = Describe("transcript reader", func() {
 				To(BeTrue())
 		})
 
+		// ⚠️ The bare text `/compact` also occurs in prose — the prepare-compact
+		// prompt says "Pre-`/compact` checkpoint" — so a plain substring match
+		// proved a `/compact` that was never typed. Measured 2026-12-29: 16 runs
+		// logged `action=send command=/compact` with no `/compact` command record
+		// in the transcript.
+		It("does not treat prose quoting a slash command as delivery", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":[{"type":"text",`+
+					`"text":"Pre-`+"`"+`/compact`+"`"+` checkpoint. Syncs vault progress"}]}}`+"\n")
+			Expect(reader.HoldsLine(sessionID, "/compact", nil)).To(BeFalse())
+		})
+
+		It("finds a slash command's own command record as delivery", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":"<command-name>/compact</command-name>\n`+
+					`            <command-message>compact</command-message>"}}`+"\n")
+			Expect(reader.HoldsLine(sessionID, "/compact", nil)).To(BeTrue())
+		})
+
 		It("scans an already-resolved path directly without re-resolving it", func() {
 			path := writeTranscript(
 				root,
@@ -408,6 +427,59 @@ var _ = Describe("transcript reader", func() {
 		It("reports false when the transcript is absent", func() {
 			Expect(reader.HoldsLine("99999999-9999-9999-9999-999999999999", "anything", nil)).
 				To(BeFalse())
+		})
+	})
+
+	Describe("CommandTurnCompleted", func() {
+		It("reports false while the command's turn is still running", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n",
+			)
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", nil),
+			).To(BeFalse())
+		})
+
+		It("reports true once the command's own turn has ended", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n"+
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}`+"\n"+
+					`{"type":"system","subtype":"turn_duration"}`+"\n",
+			)
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", nil),
+			).To(BeTrue())
+		})
+
+		It("does not count a turn end that precedes the command's own record", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"system","subtype":"turn_duration"}`+"\n"+
+					`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n")
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", nil),
+			).To(BeFalse())
+		})
+
+		It("ignores the command's name quoted inside a tool result", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":[{"type":"tool_result",`+
+					`"content":"<command-name>/vault-cli:prepare-compact</command-name>"}]}}`+"\n"+
+					`{"type":"system","subtype":"turn_duration"}`+"\n")
+			Expect(
+				reader.CommandTurnCompleted(sessionID, "/vault-cli:prepare-compact", nil),
+			).To(BeFalse())
+		})
+
+		It("reports false when the transcript is absent", func() {
+			Expect(
+				reader.CommandTurnCompleted(
+					"99999999-9999-9999-9999-999999999999", "/compact", nil,
+				),
+			).To(BeFalse())
 		})
 	})
 

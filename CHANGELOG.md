@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the compact trio waits for the previous command's own turn to finish, and proves a slash command by its `<command-name>` record.** `gateOpen` opened on the transcript mtime alone, so `/compact` went out 2–9 s after `prepare-compact` while its turn was still running (the `9b4cdc8c` sequence: prepare 00:46:19Z, `/compact` 00:46:22Z, prepare finished 00:48:10Z); it now requires the previous command's own `<command-name>` record plus a `turn_duration` after it, read from the byte mark taken before typing (`TranscriptReader.CommandTurnCompleted`). And the transcript proof matched the bare text `/compact` as a substring — the prepare-compact prompt itself says "Pre-`/compact` checkpoint" — so 16 runs logged `action=send command=/compact` without typing it and waited out the 600 s boundary ceiling; a slash command is now quoted only by the harness's own `<command-name>` record. `pkg/compact-trio.go`, `pkg/transcript-reader-command.go`, `pkg/transcript-reader.go`, `docs/auto-compact.md`. Task: 24d6e841-4c09-4a79-970b-ae0a71b2a320
+
 ## v0.189.3
 
 - fix: **the unforwarded-closers job lists a lost gate as a log line instead of raising an operator card.** The re-presentation card was two-way (it only re-shows or drops a lost closer; no action follows an answer), so `UnforwardedClosersJob.post` now writes `action=listed item=… session=… kind=… why=… ask=…` and pushes no item; the reconciler still closes any card minted before this change. `pkg/unforwarded-closers-job.go`, `pkg/unforwarded-closers_test.go`. Task: ec23ce5a-2a29-4304-9c6b-6a5aa1737ded

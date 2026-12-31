@@ -16,7 +16,13 @@ The sequence advances only when the session is idle and reachable. It is left al
 2. **An open question** — the session's live session record names an open question (`question.kind` is not `none`). A stale or absent record does not block; a record read error does, so the controller never types into a session parked on a prompt.
 3. **Text in the input line** — the pane's composer is not empty. Typing would submit the operator's half-typed input.
 
-A fourth wait applies to the last command only: `post-compact` is gated on a NEW compaction boundary in the transcript, so it is not typed until `/compact` has actually compacted. A busy or blocked step is bounded by the idle ceiling (`CompactTrioIdleCeiling`, 180 s, restarted at most `CompactTrioRestarts` = 3 times while nothing has been sent) and by the boundary ceiling after `/compact` (`CompactTrioBoundaryCeiling`, 600 s). Once `/compact` has been sent the sequence never restarts.
+A fourth wait applies to the last command only: `post-compact` is gated on a NEW compaction boundary in the transcript, so it is not typed until `/compact` has actually compacted.
+
+A fifth wait applies to every command after the first: the next command is not typed until the PREVIOUS command's own turn is proven to have started and finished in the transcript — the harness's `<command-name><command></command-name>` record is present and a `turn_duration` record follows it. The quiet window alone is not proof: right after a command is typed the new turn is not written yet, so the old silence still satisfies the mtime check and the next command went out 2–9 s later, into the running turn (measured 2026-12-29: `9b4cdc8c` prepare 00:46:19Z, `/compact` 00:46:22Z, prepare finished 00:48:10Z).
+
+A slash command is proven delivered only by the harness's own `<command-name>` record, never by prose that quotes it: the prepare-compact prompt says "Pre-`/compact` checkpoint", and a plain substring match proved a `/compact` that was never typed (measured 2026-12-29: 16 runs logged `action=send command=/compact` with no `/compact` command in the transcript, then waited out the 600 s boundary ceiling).
+
+A busy or blocked step is bounded by the idle ceiling (`CompactTrioIdleCeiling`, 180 s, restarted at most `CompactTrioRestarts` = 3 times while nothing has been sent) and by the boundary ceiling after `/compact` (`CompactTrioBoundaryCeiling`, 600 s). Once `/compact` has been sent the sequence never restarts.
 
 ## At most once per crossing
 

@@ -126,6 +126,19 @@ type TranscriptReader interface {
 	// caller may only treat a session as safe to type into when this is true.
 	AtPrompt(sessionID string) bool
 
+	// CommandTurnCompleted reports whether the transcript proves the command's
+	// own turn started AND finished: the harness's
+	// `<command-name><command></command-name>` record is present and a
+	// `turn_duration` record follows it. since is the byte mark taken just
+	// before the command was typed; a nil mark reads the narrow tail.
+	//
+	// ⚠️ The quiet window alone is not proof: right after a command is typed the
+	// new turn is not written yet, so the old silence still satisfies
+	// ModifiedAt and the next command goes out 2–9 s later, into a running turn
+	// (measured 2026-12-29: `9b4cdc8c` prepare 00:46:19Z, `/compact` 00:46:22Z,
+	// prepare finished 00:48:10Z).
+	CommandTurnCompleted(sessionID string, command string, since *int64) bool
+
 	// ModifiedAt returns when the transcript was last written, and whether it
 	// could be read. It never fails: an absent or unreadable transcript reports
 	// false.
@@ -1844,7 +1857,7 @@ func transcriptRecordQuotes(chunk string, want string) bool {
 		return false
 	}
 	for _, text := range transcriptMessageTexts(record.Message.Content) {
-		if strings.Contains(text, want) {
+		if strings.Contains(text, transcriptQuoteNeedle(want)) {
 			return true
 		}
 	}
