@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.189.3
 
 - fix: **the unforwarded-closers job lists a lost gate as a log line instead of raising an operator card.** The re-presentation card was two-way (it only re-shows or drops a lost closer; no action follows an answer), so `UnforwardedClosersJob.post` now writes `action=listed item=… session=… kind=… why=… ask=…` and pushes no item; the reconciler still closes any card minted before this change. `pkg/unforwarded-closers-job.go`, `pkg/unforwarded-closers_test.go`. Task: ec23ce5a-2a29-4304-9c6b-6a5aa1737ded
 
