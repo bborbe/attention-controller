@@ -43,9 +43,11 @@ func runPostBatch(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
 		return 2
 	}
-	if refusal := managerTwoWayRefusal(payload, a.dedupKey, pid); refusal != "" {
-		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
-		return 2
+	if !a.force {
+		if refusal := managerTwoWayRefusal(payload, a.dedupKey, pid); refusal != "" {
+			fmt.Fprintf(out, "REFUSED: %s\n", refusal)
+			return 2
+		}
 	}
 	expires, refusal := expiresAtOrDefault(a.expiresAt)
 	if refusal != "" {
@@ -108,6 +110,7 @@ type postBatchArgs struct {
 	interruptClass string
 	risk           string
 	expiresAt      string
+	force          bool
 }
 
 // parsePostBatchArgs parses the flag vector. A parse error (or a stray
@@ -129,6 +132,7 @@ func parsePostBatchArgs(args []string) (postBatchArgs, error) {
 	flags.StringVar(&a.interruptClass, "interrupt-class", "pick", "")
 	flags.StringVar(&a.risk, "risk", "", "")
 	flags.StringVar(&a.expiresAt, "expires-at", "", "")
+	flags.BoolVar(&a.force, "force", false, "")
 	var tasks multiFlag
 	flags.Var(&tasks, "task", "")
 	if err := flags.Parse(args); err != nil {

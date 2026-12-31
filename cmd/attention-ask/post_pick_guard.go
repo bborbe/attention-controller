@@ -26,11 +26,26 @@ const (
 )
 
 // pickGuardDecision is manager-pick-guard's JSON verdict for one card.
+//
+// Allow is a pointer so a verdict WITHOUT the field (an older or broken
+// claude-wrapper) is told apart from an explicit false: a missing verdict must
+// fail open and let the card through.
 type pickGuardDecision struct {
 	Class  string `json:"class"`
 	Door   string `json:"door"`
-	Allow  bool   `json:"allow"`
+	Allow  *bool  `json:"allow"`
 	Reason string `json:"reason"`
+}
+
+// allow reports the verdict: true when the card may be posted. A verdict with
+// no `allow` field fails open (true) and warns, so a broken guard never stops
+// a real question.
+func (d pickGuardDecision) allow() bool {
+	if d.Allow == nil {
+		warnManagerGuard("pick guard verdict has no allow field — card allowed")
+		return true
+	}
+	return *d.Allow
 }
 
 // managerTwoWayRefusal returns a non-empty refusal when the card's question is
@@ -39,8 +54,8 @@ type pickGuardDecision struct {
 // decide it itself and record the decision instead of asking the operator.
 //
 // Fails OPEN on every failure path (no wrapper binary, not a manager session,
-// any query error) so a real question is never stranded: a check that dies
-// silently must not read as a working gate.
+// any query error, a verdict with no allow field) so a real question is never
+// stranded: a check that dies silently must not read as a working gate.
 func managerTwoWayRefusal(payload, dedupKey, producerID string) string {
 	if strings.TrimSpace(payload) == "" || strings.TrimSpace(producerID) == "" {
 		return ""
@@ -60,7 +75,7 @@ func managerTwoWayRefusal(payload, dedupKey, producerID string) string {
 		warnManagerGuard(fmt.Sprintf("pick guard raised (%v) — card allowed", err))
 		return ""
 	}
-	if decision.Allow {
+	if decision.allow() {
 		return ""
 	}
 	return fmt.Sprintf(
@@ -71,16 +86,24 @@ func managerTwoWayRefusal(payload, dedupKey, producerID string) string {
 	)
 }
 
-// queryPickGuard runs `claude-wrapper manager-pick-guard --payload … --dedup-key …`
+// pickGuardStdin is the JSON body manager-pick-guard reads on stdin.
+type pickGuardStdin struct {
+	Payload  string `json:"payload"`
+	DedupKey string `json:"dedup_key"`
+}
+
+// queryPickGuard runs `claude-wrapper manager-pick-guard` with the card on
+// stdin (never as an argv value, so card text stays out of the process list)
 // and parses its JSON Decision.
 func queryPickGuard(binary, payload, dedupKey string) (pickGuardDecision, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pickGuardTimeout)
 	defer cancel()
-	args := []string{pickGuardSubcommand, "--payload", payload}
-	if dedupKey != "" {
-		args = append(args, "--dedup-key", dedupKey)
+	body, err := json.Marshal(pickGuardStdin{Payload: payload, DedupKey: dedupKey})
+	if err != nil {
+		return pickGuardDecision{}, berrors.Errorf(context.Background(), "%v", err)
 	}
-	cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 G702 -- fixed binary and literal argv; payload is an argv value, no shell
+	cmd := exec.CommandContext(ctx, binary, pickGuardSubcommand) // #nosec G204 G702 -- fixed binary and literal argv; card text on stdin, no shell
+	cmd.Stdin = bytes.NewReader(body)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -97,7 +120,7 @@ func queryPickGuard(binary, payload, dedupKey string) (pickGuardDecision, error)
 	}
 	glog.V(2).Infof(
 		"job=attention-ask action=pick_guard class=%s door=%s allow=%t",
-		decision.Class, decision.Door, decision.Allow,
+		decision.Class, decision.Door, decision.allow(),
 	)
 	return decision, nil
 }
