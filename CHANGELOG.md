@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.189.6
 
 - test: give rewritten fixtures an exact modification time, so the change-detection specs pass on kernels with coarse file times (Linux before 6.13)
 
