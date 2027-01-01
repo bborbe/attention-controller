@@ -24,6 +24,7 @@ func writeTranscript(root string, sessionID string, content string) string {
 	Expect(os.MkdirAll(dir, 0o750)).To(Succeed())
 	path := filepath.Join(dir, sessionID+".jsonl")
 	Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
+	stampModTime(dir)
 	return path
 }
 

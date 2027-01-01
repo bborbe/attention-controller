@@ -50,6 +50,7 @@ var _ = Describe("ContextCrossingJob", func() {
 			tokens,
 		)
 		Expect(os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600)).To(Succeed())
+		stampModTime(filepath.Join(dir, name))
 	}
 
 	job := func(live bool, threshold int) pkg.ContextCrossingJob {
