@@ -19,6 +19,10 @@ func TestSuite(t *testing.T) {
 	format.TruncatedDiff = false
 	RegisterFailHandler(Fail)
 	suiteConfig, reporterConfig := GinkgoConfiguration()
-	suiteConfig.Timeout = 120 * time.Second
+	// 600s, not 120s: the suite runs ~3750 specs and the 2-CPU agent pod
+	// (github-update-go-agent, nuke-prod) timed out at 120s with 2464 specs
+	// run and 9 failed (2027-01-01). The gate must pass in the pod, not only
+	// on a fast laptop.
+	suiteConfig.Timeout = 600 * time.Second
 	RunSpecs(t, "Test Suite", suiteConfig, reporterConfig)
 }
