@@ -110,6 +110,7 @@ var _ = Describe("auto compact", func() {
 		Expect(
 			os.WriteFile(filepath.Join(contextDir, sessionID+".json"), []byte(body), 0o600),
 		).To(Succeed())
+		stampModTime(filepath.Join(contextDir, sessionID+".json"))
 	}
 
 	// newCompactJob builds a compact job over the given book. The first job uses

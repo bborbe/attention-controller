@@ -30,9 +30,9 @@ var _ = Describe("postedCloserCached record cache", func() {
 				"closer": closer,
 			})
 			Expect(err).To(BeNil())
-			Expect(os.WriteFile(
-				filepath.Join(dir, sessionID+".posted.json"), raw, 0o600,
-			)).To(Succeed())
+			path := filepath.Join(dir, sessionID+".posted.json")
+			Expect(os.WriteFile(path, raw, 0o600)).To(Succeed())
+			stampModTime(path)
 		}
 		write(now, "👤 You: approve: deploy the release")
 
