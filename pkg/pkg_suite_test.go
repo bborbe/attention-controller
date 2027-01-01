@@ -19,6 +19,9 @@ func TestSuite(t *testing.T) {
 	format.TruncatedDiff = false
 	RegisterFailHandler(Fail)
 	suiteConfig, reporterConfig := GinkgoConfiguration()
-	suiteConfig.Timeout = 120 * time.Second
+	// The 2-CPU github-update-go-agent pod ran only 2464 of ~3750 specs in
+	// 120s (2027-01-01). Keep this below go test's default 10m timeout: if that
+	// fires first, it panics without naming the spec that was running.
+	suiteConfig.Timeout = 540 * time.Second
 	RunSpecs(t, "Test Suite", suiteConfig, reporterConfig)
 }

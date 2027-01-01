@@ -553,9 +553,9 @@ cat >/dev/null; sleep 30 & echo $! > '%s'; wait`, pidFile))
 		var pid int
 		_, err = fmt.Sscanf(strings.TrimSpace(string(content)), "%d", &pid)
 		Expect(err).NotTo(HaveOccurred())
-		Eventually(func() error {
-			return syscall.Kill(pid, 0)
-		}).WithTimeout(2 * time.Second).Should(HaveOccurred())
+		Eventually(func() bool {
+			return processDead(pid)
+		}).WithTimeout(2 * time.Second).Should(BeTrue())
 	})
 
 	It(
@@ -809,3 +809,18 @@ var _ = Describe("default routine policy", func() {
 		}),
 	)
 })
+
+// processDead reports whether pid no longer runs. A killed orphan stays a zombie
+// when PID 1 does not reap it (a container without an init), and signal 0 still
+// succeeds on a zombie, so on Linux its state is read too.
+func processDead(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return true
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	_, state, found := strings.Cut(string(stat), ") ")
+	return found && strings.HasPrefix(state, "Z")
+}
