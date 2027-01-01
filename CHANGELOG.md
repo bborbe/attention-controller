@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.189.5
 
 - test: raise the `pkg` suite timeout from 120s to 540s, as a 2-CPU agent pod ran only two thirds of the specs in 120s
 - test: treat a zombie as dead in the classifier kill spec, which failed in containers whose PID 1 does not reap orphans
