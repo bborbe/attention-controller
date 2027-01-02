@@ -225,7 +225,9 @@ var _ = Describe("SessionLedgerListHandler", func() {
 				"/api/1.0/session-ledger?fields="+value,
 			)
 			Expect(rec.Code).To(Equal(http.StatusBadRequest), value)
-			Expect(rec.Body.String()).To(ContainSubstring("session_id,label,status,spawned_at,ended_at"))
+			Expect(
+				rec.Body.String(),
+			).To(ContainSubstring("session_id,label,status,spawned_at,ended_at"))
 		}
 	})
 

@@ -161,7 +161,11 @@ func (c *claudeWrapperClient) TakeTypingTurn(
 }
 
 // ReturnTypingTurn implements SessionInbox.
-func (c *claudeWrapperClient) ReturnTypingTurn(ctx context.Context, sessionID string, turnID string) bool {
+func (c *claudeWrapperClient) ReturnTypingTurn(
+	ctx context.Context,
+	sessionID string,
+	turnID string,
+) bool {
 	req, err := http.NewRequestWithContext(
 		ctx, http.MethodDelete, c.baseURL+typingTurnPath(sessionID)+"/"+turnID, nil,
 	)
@@ -177,7 +181,8 @@ func (c *claudeWrapperClient) ReturnTypingTurn(ctx context.Context, sessionID st
 	var reply struct {
 		Returned bool `json:"returned"`
 	}
-	return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&reply) == nil && reply.Returned
+	return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&reply) == nil &&
+		reply.Returned
 }
 
 func typingTurnPath(sessionID string) string {

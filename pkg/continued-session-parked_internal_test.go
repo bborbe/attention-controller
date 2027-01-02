@@ -533,7 +533,9 @@ var _ = Describe("Continuation", func() {
 	write := func(sessionID string, content string) {
 		dir := filepath.Join(root, "project")
 		Expect(os.MkdirAll(dir, 0o750)).To(Succeed())
-		Expect(os.WriteFile(filepath.Join(dir, sessionID+".jsonl"), []byte(content), 0o600)).To(Succeed())
+		Expect(
+			os.WriteFile(filepath.Join(dir, sessionID+".jsonl"), []byte(content), 0o600),
+		).To(Succeed())
 	}
 	const (
 		turn      = `{"type":"user","timestamp":"2026-12-29T10:00:00Z","message":{"role":"user","content":"hi"}}` + "\n"
@@ -544,7 +546,8 @@ var _ = Describe("Continuation", func() {
 
 	BeforeEach(func() { root = GinkgoT().TempDir() })
 
-	DescribeTable("names the id the conversation goes on under",
+	DescribeTable(
+		"names the id the conversation goes on under",
 		func(firstContent string, hasSecond bool, ids []string, current string, clear bool) {
 			if firstContent != "" {
 				write(first, firstContent)
@@ -561,8 +564,22 @@ var _ = Describe("Continuation", func() {
 		Entry("not continued", turn, false, []string{first}, first, true),
 		Entry("no transcript yet", "", false, []string{first}, first, true),
 		Entry("continued", turn+continued, true, []string{first, second}, second, true),
-		Entry("used again after its continuation", turn+continued+later, true, []string{first, second}, first, true),
-		Entry("the successor has no transcript", turn+continued, false, []string{first}, first, false),
+		Entry(
+			"used again after its continuation",
+			turn+continued+later,
+			true,
+			[]string{first, second},
+			first,
+			true,
+		),
+		Entry(
+			"the successor has no transcript",
+			turn+continued,
+			false,
+			[]string{first},
+			first,
+			false,
+		),
 	)
 })
 

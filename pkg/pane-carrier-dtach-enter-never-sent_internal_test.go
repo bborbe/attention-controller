@@ -73,50 +73,53 @@ var _ = Describe("pane carrier dtach enter-never-sent path", func() {
 		line = "Operator answer, via attention board: TEST Option A [" + storeID + "]"
 	})
 
-	It("keeps the answer retryable when attempt 1 typed the line without an Enter and attempt 2 finds nothing", func() {
-		// Attempt 1: the text lands, but the composer reads busy with other text
-		// at the Enter guard — the Enter is never sent.
-		writer.onSend = func(text string) {
-			if text == "\r" {
-				writer.screens = []string{dtachScreen("")}
-				return
+	It(
+		"keeps the answer retryable when attempt 1 typed the line without an Enter and attempt 2 finds nothing",
+		func() {
+			// Attempt 1: the text lands, but the composer reads busy with other text
+			// at the Enter guard — the Enter is never sent.
+			writer.onSend = func(text string) {
+				if text == "\r" {
+					writer.screens = []string{dtachScreen("")}
+					return
+				}
+				writer.screens = []string{dtachScreen("some other text")}
 			}
-			writer.screens = []string{dtachScreen("some other text")}
-		}
-		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
-		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("no Enter sent"))
-		Expect(writer.sends).To(HaveLen(1), "the line was typed, no Enter")
-		Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: line}))
-		Expect(isUncertainDelivery(reason)).To(BeFalse(),
-			"a refusal that sent no Enter is a genuine non-delivery")
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(writer.sends).To(HaveLen(1), "the line was typed, no Enter")
+			Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: line}))
+			Expect(isUncertainDelivery(reason)).To(BeFalse(),
+				"a refusal that sent no Enter is a genuine non-delivery")
 
-		// Attempt 2: the composer no longer holds the line and the transcript does
-		// not show it. No Enter was ever sent, so the answer is not "sent".
-		writer.screens = []string{dtachScreen("")}
-		verdict, reason = carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
-		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(isUncertainDelivery(reason)).To(BeFalse(),
-			"no Enter was ever sent — the answer must not end as sent_unrecorded")
-		Expect(reason).To(ContainSubstring("no Enter sent"))
-		Expect(delivery.PendingLine).To(BeEmpty(),
-			"the pending marker is cleared so the answer can be retried")
+			// Attempt 2: the composer no longer holds the line and the transcript does
+			// not show it. No Enter was ever sent, so the answer is not "sent".
+			writer.screens = []string{dtachScreen("")}
+			verdict, reason = carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(isUncertainDelivery(reason)).To(BeFalse(),
+				"no Enter was ever sent — the answer must not end as sent_unrecorded")
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(delivery.PendingLine).To(BeEmpty(),
+				"the pending marker is cleared so the answer can be retried")
 
-		// Attempt 3: the composer is empty — the answer is typed and submitted once.
-		writer.onSend = func(text string) {
-			if text == "\r" {
-				writer.screens = []string{dtachScreen("")}
-				transcript.holds[sessionID] = true
-				return
+			// Attempt 3: the composer is empty — the answer is typed and submitted once.
+			writer.onSend = func(text string) {
+				if text == "\r" {
+					writer.screens = []string{dtachScreen("")}
+					transcript.holds[sessionID] = true
+					return
+				}
+				writer.screens = []string{dtachScreen(text)}
 			}
-			writer.screens = []string{dtachScreen(text)}
-		}
-		verdict, reason = carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
-		Expect(verdict).To(Equal(DeliveryOK))
-		Expect(reason).To(ContainSubstring("submitted"))
-		Expect(writer.sends).To(HaveLen(3), "one line per attempt, one Enter")
-		Expect(writer.sends[2]).To(Equal(dtachSent{socket: socket, text: "\r"}))
-	})
+			verdict, reason = carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sends).To(HaveLen(3), "one line per attempt, one Enter")
+			Expect(writer.sends[2]).To(Equal(dtachSent{socket: socket, text: "\r"}))
+		},
+	)
 
 	It("does not prove non-delivery when the Enter guard refuses after an Enter was sent", func() {
 		// The first Enter is sent and the pane then shows other text: attempt 2's
@@ -139,21 +142,24 @@ var _ = Describe("pane carrier dtach enter-never-sent path", func() {
 		Expect(writer.sends).To(HaveLen(2), "the line and one Enter")
 	})
 
-	It("does not prove non-delivery when a re-entered submit refuses after an earlier Enter", func() {
-		// dtachSubmit re-entered at attempt 1 (e.g. from dtachSubmitOwnLine) after
-		// an earlier call already sent an Enter: the per-call attempt index must
-		// not read as "no Enter was sent".
-		delivery.PendingLine = line
-		delivery.PendingAt = 50
-		delivery.HasPendingAt = true
-		delivery.PendingEnterSent = true
-		writer.screens = []string{dtachScreen("some other text")}
-		verdict, reason := carrier.dtachSubmit(ctx, delivery, socket, line, false)
-		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).NotTo(ContainSubstring("no Enter sent"))
-		Expect(isUncertainDelivery(reason)).To(BeTrue())
-		Expect(delivery.PendingEnterProven).To(BeFalse())
-	})
+	It(
+		"does not prove non-delivery when a re-entered submit refuses after an earlier Enter",
+		func() {
+			// dtachSubmit re-entered at attempt 1 (e.g. from dtachSubmitOwnLine) after
+			// an earlier call already sent an Enter: the per-call attempt index must
+			// not read as "no Enter was sent".
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			delivery.PendingEnterSent = true
+			writer.screens = []string{dtachScreen("some other text")}
+			verdict, reason := carrier.dtachSubmit(ctx, delivery, socket, line, false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).NotTo(ContainSubstring("no Enter sent"))
+			Expect(isUncertainDelivery(reason)).To(BeTrue())
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+		},
+	)
 
 	It("keeps the pending marker when the composer holds a late-drawing prefix", func() {
 		// A proven marker is not proof when the composer now holds a prefix of

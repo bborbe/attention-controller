@@ -12,8 +12,11 @@ import (
 type SessionInbox struct {
 	ItemsStub        func(context.Context, string) ([]pkg.SessionInboxItem, bool)
 	itemsMutex       sync.RWMutex
-	itemsArgsForCall []SessionInboxItemsArgs
-	itemsReturns     struct {
+	itemsArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	itemsReturns struct {
 		result1 []pkg.SessionInboxItem
 		result2 bool
 	}
@@ -23,8 +26,12 @@ type SessionInbox struct {
 	}
 	PostStub        func(context.Context, string, pkg.SessionInboxMessage) (pkg.SessionInboxItem, int, string, bool)
 	postMutex       sync.RWMutex
-	postArgsForCall []SessionInboxPostArgs
-	postReturns     struct {
+	postArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.SessionInboxMessage
+	}
+	postReturns struct {
 		result1 pkg.SessionInboxItem
 		result2 int
 		result3 string
@@ -38,8 +45,12 @@ type SessionInbox struct {
 	}
 	ReturnTypingTurnStub        func(context.Context, string, string) bool
 	returnTypingTurnMutex       sync.RWMutex
-	returnTypingTurnArgsForCall []SessionInboxReturnTypingTurnArgs
-	returnTypingTurnReturns     struct {
+	returnTypingTurnArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 string
+	}
+	returnTypingTurnReturns struct {
 		result1 bool
 	}
 	returnTypingTurnReturnsOnCall map[int]struct {
@@ -47,8 +58,12 @@ type SessionInbox struct {
 	}
 	TakeTypingTurnStub        func(context.Context, string, time.Duration) (string, int, bool)
 	takeTypingTurnMutex       sync.RWMutex
-	takeTypingTurnArgsForCall []SessionInboxTakeTypingTurnArgs
-	takeTypingTurnReturns     struct {
+	takeTypingTurnArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 time.Duration
+	}
+	takeTypingTurnReturns struct {
 		result1 string
 		result2 int
 		result3 bool
@@ -59,41 +74,16 @@ type SessionInbox struct {
 		result3 bool
 	}
 	invocations      map[string][][]interface{}
-	callOrder        []string
 	invocationsMutex sync.RWMutex
-}
-
-// SessionInboxItemsArgs holds the arguments of one call to Items.
-type SessionInboxItemsArgs struct {
-	Arg1 context.Context
-	Arg2 string
-}
-
-// SessionInboxPostArgs holds the arguments of one call to Post.
-type SessionInboxPostArgs struct {
-	Arg1 context.Context
-	Arg2 string
-	Arg3 pkg.SessionInboxMessage
-}
-
-// SessionInboxReturnTypingTurnArgs holds the arguments of one call to ReturnTypingTurn.
-type SessionInboxReturnTypingTurnArgs struct {
-	Arg1 context.Context
-	Arg2 string
-	Arg3 string
-}
-
-// SessionInboxTakeTypingTurnArgs holds the arguments of one call to TakeTypingTurn.
-type SessionInboxTakeTypingTurnArgs struct {
-	Arg1 context.Context
-	Arg2 string
-	Arg3 time.Duration
 }
 
 func (fake *SessionInbox) Items(arg1 context.Context, arg2 string) ([]pkg.SessionInboxItem, bool) {
 	fake.itemsMutex.Lock()
 	ret, specificReturn := fake.itemsReturnsOnCall[len(fake.itemsArgsForCall)]
-	fake.itemsArgsForCall = append(fake.itemsArgsForCall, SessionInboxItemsArgs{arg1, arg2})
+	fake.itemsArgsForCall = append(fake.itemsArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
 	stub := fake.ItemsStub
 	fakeReturns := fake.itemsReturns
 	fake.recordInvocation("Items", []interface{}{arg1, arg2})
@@ -123,15 +113,7 @@ func (fake *SessionInbox) ItemsArgsForCall(i int) (context.Context, string) {
 	fake.itemsMutex.RLock()
 	defer fake.itemsMutex.RUnlock()
 	argsForCall := fake.itemsArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *SessionInbox) ItemsArgs() []SessionInboxItemsArgs {
-	fake.itemsMutex.RLock()
-	defer fake.itemsMutex.RUnlock()
-	args := make([]SessionInboxItemsArgs, len(fake.itemsArgsForCall))
-	copy(args, fake.itemsArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *SessionInbox) ItemsReturns(result1 []pkg.SessionInboxItem, result2 bool) {
@@ -163,7 +145,11 @@ func (fake *SessionInbox) ItemsReturnsOnCall(i int, result1 []pkg.SessionInboxIt
 func (fake *SessionInbox) Post(arg1 context.Context, arg2 string, arg3 pkg.SessionInboxMessage) (pkg.SessionInboxItem, int, string, bool) {
 	fake.postMutex.Lock()
 	ret, specificReturn := fake.postReturnsOnCall[len(fake.postArgsForCall)]
-	fake.postArgsForCall = append(fake.postArgsForCall, SessionInboxPostArgs{arg1, arg2, arg3})
+	fake.postArgsForCall = append(fake.postArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.SessionInboxMessage
+	}{arg1, arg2, arg3})
 	stub := fake.PostStub
 	fakeReturns := fake.postReturns
 	fake.recordInvocation("Post", []interface{}{arg1, arg2, arg3})
@@ -193,15 +179,7 @@ func (fake *SessionInbox) PostArgsForCall(i int) (context.Context, string, pkg.S
 	fake.postMutex.RLock()
 	defer fake.postMutex.RUnlock()
 	argsForCall := fake.postArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *SessionInbox) PostArgs() []SessionInboxPostArgs {
-	fake.postMutex.RLock()
-	defer fake.postMutex.RUnlock()
-	args := make([]SessionInboxPostArgs, len(fake.postArgsForCall))
-	copy(args, fake.postArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionInbox) PostReturns(result1 pkg.SessionInboxItem, result2 int, result3 string, result4 bool) {
@@ -239,7 +217,11 @@ func (fake *SessionInbox) PostReturnsOnCall(i int, result1 pkg.SessionInboxItem,
 func (fake *SessionInbox) ReturnTypingTurn(arg1 context.Context, arg2 string, arg3 string) bool {
 	fake.returnTypingTurnMutex.Lock()
 	ret, specificReturn := fake.returnTypingTurnReturnsOnCall[len(fake.returnTypingTurnArgsForCall)]
-	fake.returnTypingTurnArgsForCall = append(fake.returnTypingTurnArgsForCall, SessionInboxReturnTypingTurnArgs{arg1, arg2, arg3})
+	fake.returnTypingTurnArgsForCall = append(fake.returnTypingTurnArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 string
+	}{arg1, arg2, arg3})
 	stub := fake.ReturnTypingTurnStub
 	fakeReturns := fake.returnTypingTurnReturns
 	fake.recordInvocation("ReturnTypingTurn", []interface{}{arg1, arg2, arg3})
@@ -269,15 +251,7 @@ func (fake *SessionInbox) ReturnTypingTurnArgsForCall(i int) (context.Context, s
 	fake.returnTypingTurnMutex.RLock()
 	defer fake.returnTypingTurnMutex.RUnlock()
 	argsForCall := fake.returnTypingTurnArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *SessionInbox) ReturnTypingTurnArgs() []SessionInboxReturnTypingTurnArgs {
-	fake.returnTypingTurnMutex.RLock()
-	defer fake.returnTypingTurnMutex.RUnlock()
-	args := make([]SessionInboxReturnTypingTurnArgs, len(fake.returnTypingTurnArgsForCall))
-	copy(args, fake.returnTypingTurnArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionInbox) ReturnTypingTurnReturns(result1 bool) {
@@ -306,7 +280,11 @@ func (fake *SessionInbox) ReturnTypingTurnReturnsOnCall(i int, result1 bool) {
 func (fake *SessionInbox) TakeTypingTurn(arg1 context.Context, arg2 string, arg3 time.Duration) (string, int, bool) {
 	fake.takeTypingTurnMutex.Lock()
 	ret, specificReturn := fake.takeTypingTurnReturnsOnCall[len(fake.takeTypingTurnArgsForCall)]
-	fake.takeTypingTurnArgsForCall = append(fake.takeTypingTurnArgsForCall, SessionInboxTakeTypingTurnArgs{arg1, arg2, arg3})
+	fake.takeTypingTurnArgsForCall = append(fake.takeTypingTurnArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 time.Duration
+	}{arg1, arg2, arg3})
 	stub := fake.TakeTypingTurnStub
 	fakeReturns := fake.takeTypingTurnReturns
 	fake.recordInvocation("TakeTypingTurn", []interface{}{arg1, arg2, arg3})
@@ -336,15 +314,7 @@ func (fake *SessionInbox) TakeTypingTurnArgsForCall(i int) (context.Context, str
 	fake.takeTypingTurnMutex.RLock()
 	defer fake.takeTypingTurnMutex.RUnlock()
 	argsForCall := fake.takeTypingTurnArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *SessionInbox) TakeTypingTurnArgs() []SessionInboxTakeTypingTurnArgs {
-	fake.takeTypingTurnMutex.RLock()
-	defer fake.takeTypingTurnMutex.RUnlock()
-	args := make([]SessionInboxTakeTypingTurnArgs, len(fake.takeTypingTurnArgsForCall))
-	copy(args, fake.takeTypingTurnArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionInbox) TakeTypingTurnReturns(result1 string, result2 int, result3 bool) {
@@ -386,18 +356,9 @@ func (fake *SessionInbox) Invocations() map[string][][]interface{} {
 	return copiedInvocations
 }
 
-func (fake *SessionInbox) CallOrder() []string {
-	fake.invocationsMutex.RLock()
-	defer fake.invocationsMutex.RUnlock()
-	order := make([]string, len(fake.callOrder))
-	copy(order, fake.callOrder)
-	return order
-}
-
 func (fake *SessionInbox) recordInvocation(key string, args []interface{}) {
 	fake.invocationsMutex.Lock()
 	defer fake.invocationsMutex.Unlock()
-	fake.callOrder = append(fake.callOrder, key)
 	if fake.invocations == nil {
 		fake.invocations = map[string][][]interface{}{}
 	}

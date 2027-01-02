@@ -135,7 +135,9 @@ var _ = Describe("boardRowCache", func() {
 			second.ItemID: {Pane: "8", PaneRecorded: true, Routable: true},
 		})
 		itemsOf(pkg.Items{first, second})
-		Expect(cache.builtRows()).To(Equal(3), "only the row whose provenance changed should rebuild")
+		Expect(
+			cache.builtRows(),
+		).To(Equal(3), "only the row whose provenance changed should rebuild")
 	})
 
 	It("rebuilds a row when its subject page appears", func() {
@@ -159,6 +161,8 @@ var _ = Describe("boardRowCache", func() {
 		Expect(cache.builtRows()).To(Equal(2), "the remaining row is unchanged")
 
 		itemsOf(pkg.Items{first, second})
-		Expect(cache.builtRows()).To(Equal(3), "the returning item must rebuild, not reuse a dropped row")
+		Expect(
+			cache.builtRows(),
+		).To(Equal(3), "the returning item must rebuild, not reuse a dropped row")
 	})
 })

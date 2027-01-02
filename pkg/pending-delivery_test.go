@@ -509,60 +509,63 @@ var _ = Describe("PendingDelivery", func() {
 		// consumed item carries a consumption receipt from claim + consume (its
 		// failed attempt record is still in the backlog); the unconsumed one has
 		// only the failed record and is re-armed.
-		It("skips a backlog item consumed by a poll receipt and re-arms the unconsumed one", func() {
-			consumed := answerReview()
-			_, err := store.RecordAttemptForAnswer(
-				ctx, item.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
-				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
-				consumed.AnsweredAt,
-			)
-			Expect(err).To(BeNil())
-			claim, err := store.ClaimAnswer(ctx, item.ItemID, consumed.AnswerID, pendingSession)
-			Expect(err).To(BeNil())
-			receipt, err := store.ConsumeAnswer(
-				ctx, item.ItemID, consumed.AnswerID, claim.Claim.ClaimToken,
-			)
-			Expect(err).To(BeNil())
-			Expect(receipt.AnswerID).To(Equal(consumed.AnswerID))
+		It(
+			"skips a backlog item consumed by a poll receipt and re-arms the unconsumed one",
+			func() {
+				consumed := answerReview()
+				_, err := store.RecordAttemptForAnswer(
+					ctx, item.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+					pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+					consumed.AnsweredAt,
+				)
+				Expect(err).To(BeNil())
+				claim, err := store.ClaimAnswer(ctx, item.ItemID, consumed.AnswerID, pendingSession)
+				Expect(err).To(BeNil())
+				receipt, err := store.ConsumeAnswer(
+					ctx, item.ItemID, consumed.AnswerID, claim.Claim.ClaimToken,
+				)
+				Expect(err).To(BeNil())
+				Expect(receipt.AnswerID).To(Equal(consumed.AnswerID))
 
-			unconsumed, err := store.Push(ctx, pkg.PushRequest{
-				ProducerID:      pkg.ProducerID(pendingSession),
-				ProducerKind:    pkg.ManagerProducerKind,
-				LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
-				DedupKey:        pkg.DedupKey("pending-delivery-backlog-receipt"),
-				InterruptClass:  "pick",
-				Payload:         "unconsumed backlog item",
-				AnswerMechanism: pkg.MessageAnswerMechanism,
-				Options:         pkg.AnswerOptions{{Label: "yes", Recommended: true}},
-			})
-			Expect(err).To(BeNil())
-			answeredUnconsumed, err := store.Answer(
-				ctx, unconsumed.ItemID, "attention-board", "", "",
-				&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "yes"}, nil, nil,
-			)
-			Expect(err).To(BeNil())
-			_, err = store.RecordAttemptForAnswer(
-				ctx, unconsumed.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
-				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
-				answeredUnconsumed.AnsweredAt,
-			)
-			Expect(err).To(BeNil())
+				unconsumed, err := store.Push(ctx, pkg.PushRequest{
+					ProducerID:      pkg.ProducerID(pendingSession),
+					ProducerKind:    pkg.ManagerProducerKind,
+					LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+					DedupKey:        pkg.DedupKey("pending-delivery-backlog-receipt"),
+					InterruptClass:  "pick",
+					Payload:         "unconsumed backlog item",
+					AnswerMechanism: pkg.MessageAnswerMechanism,
+					Options:         pkg.AnswerOptions{{Label: "yes", Recommended: true}},
+				})
+				Expect(err).To(BeNil())
+				answeredUnconsumed, err := store.Answer(
+					ctx, unconsumed.ItemID, "attention-board", "", "",
+					&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "yes"}, nil, nil,
+				)
+				Expect(err).To(BeNil())
+				_, err = store.RecordAttemptForAnswer(
+					ctx, unconsumed.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+					pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+					answeredUnconsumed.AnsweredAt,
+				)
+				Expect(err).To(BeNil())
 
-			var report bytes.Buffer
-			_, err = store.ReconcileBacklog(ctx, &report)
-			Expect(err).To(BeNil())
-			Expect(report.String()).To(ContainSubstring(
-				"item=" + item.ItemID.String() + " disposition=skip",
-			))
-			Expect(report.String()).To(ContainSubstring(
-				"item=" + unconsumed.ItemID.String() + " disposition=redeliver",
-			))
-			pending, err := store.PendingDeliveryFor(ctx, unconsumed.ItemID)
-			Expect(err).To(BeNil())
-			Expect(pending).NotTo(BeNil())
-			Expect(pending.Status).To(Equal(pkg.PendingWaiting),
-				"the unconsumed backlog item is re-armed")
-		})
+				var report bytes.Buffer
+				_, err = store.ReconcileBacklog(ctx, &report)
+				Expect(err).To(BeNil())
+				Expect(report.String()).To(ContainSubstring(
+					"item=" + item.ItemID.String() + " disposition=skip",
+				))
+				Expect(report.String()).To(ContainSubstring(
+					"item=" + unconsumed.ItemID.String() + " disposition=redeliver",
+				))
+				pending, err := store.PendingDeliveryFor(ctx, unconsumed.ItemID)
+				Expect(err).To(BeNil())
+				Expect(pending).NotTo(BeNil())
+				Expect(pending.Status).To(Equal(pkg.PendingWaiting),
+					"the unconsumed backlog item is re-armed")
+			},
+		)
 
 		// The read-only report names the same dispositions as the reconcile
 		// pass and writes nothing: a waiting entry the reconcile pass would

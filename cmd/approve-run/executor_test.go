@@ -395,7 +395,9 @@ var _ = Describe("approve-run executor", func() {
 		key := stateKey("echo hi", dir)
 		Expect(updateState(ctx, dir, key, func(record *state) {
 			record.ExecStates = map[string]execState{card.ItemID.String(): execStateExecuting}
-			record.ExecAnsweredAt = map[string]string{card.ItemID.String(): nowISO(card.AnsweredAt.Time())}
+			record.ExecAnsweredAt = map[string]string{
+				card.ItemID.String(): nowISO(card.AnsweredAt.Time()),
+			}
 		})).To(Succeed())
 
 		executorPass(ctx, newOptions())
@@ -409,7 +411,14 @@ var _ = Describe("approve-run executor", func() {
 		key := stateKey("echo hi", dir)
 		itemID := testItemID
 		payload := renderPayload("echo hi", dir, "")
-		claimed, entry, err := claimForExecution(ctx, newOptions(), key, itemID, payload, "2026-12-21T05:00:00Z")
+		claimed, entry, err := claimForExecution(
+			ctx,
+			newOptions(),
+			key,
+			itemID,
+			payload,
+			"2026-12-21T05:00:00Z",
+		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeTrue())
 		Expect(entry.ItemID).To(Equal(itemID))
@@ -419,7 +428,14 @@ var _ = Describe("approve-run executor", func() {
 		Expect(consumedForItem(dir, key, record, itemID)).To(BeTrue())
 
 		// a second claim on the same card loses: it is already consumed
-		claimed, _, err = claimForExecution(ctx, newOptions(), key, itemID, payload, "2026-12-21T05:00:00Z")
+		claimed, _, err = claimForExecution(
+			ctx,
+			newOptions(),
+			key,
+			itemID,
+			payload,
+			"2026-12-21T05:00:00Z",
+		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeFalse())
 	})
@@ -507,7 +523,14 @@ var _ = Describe("approve-run executor", func() {
 		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
 			pkg.ApprovedOutcome, pkg.AcceptedOutcome,
 		}))
-		Expect(consumedForItem(dir, stateKey("echo hi", dir), loadState(dir, stateKey("echo hi", dir)), card.ItemID.String())).
+		Expect(
+			consumedForItem(
+				dir,
+				stateKey("echo hi", dir),
+				loadState(dir, stateKey("echo hi", dir)),
+				card.ItemID.String(),
+			),
+		).
 			To(BeFalse())
 	})
 
@@ -586,28 +609,31 @@ var _ = Describe("approve-run executor", func() {
 		).To(Equal(execStateRefused))
 	})
 
-	It("records pending_since on a -resume of a cited card with no state record and releases the helper lock", func() {
-		card := approveRunCard("echo hi", dir, "")
-		card.AnsweredAt = nil
-		card.Answer = nil
-		card.State = pkg.OpenState
-		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
-			return card, nil
-		}
-		opts := newOptions()
-		opts.Resume = card.ItemID.String()
-		opts.Wait = 0
-		opts.SessionID = "session-1"
+	It(
+		"records pending_since on a -resume of a cited card with no state record and releases the helper lock",
+		func() {
+			card := approveRunCard("echo hi", dir, "")
+			card.AnsweredAt = nil
+			card.Answer = nil
+			card.State = pkg.OpenState
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return card, nil
+			}
+			opts := newOptions()
+			opts.Resume = card.ItemID.String()
+			opts.Wait = 0
+			opts.SessionID = "session-1"
 
-		Expect(runResume(ctx, opts, 0, minInterval)).To(Equal(exitPending))
-		key := stateKey("echo hi", dir)
-		record := loadState(dir, key)
-		Expect(record.ItemID).To(Equal(card.ItemID.String()))
-		Expect(record.HelperPID).To(BeZero())
-		Expect(record.PendingSince).NotTo(BeEmpty())
-		Expect(helperLockHeld(dir, key)).To(BeFalse(),
-			"the helper lock must be released when the wait ends")
-	})
+			Expect(runResume(ctx, opts, 0, minInterval)).To(Equal(exitPending))
+			key := stateKey("echo hi", dir)
+			record := loadState(dir, key)
+			Expect(record.ItemID).To(Equal(card.ItemID.String()))
+			Expect(record.HelperPID).To(BeZero())
+			Expect(record.PendingSince).NotTo(BeEmpty())
+			Expect(helperLockHeld(dir, key)).To(BeFalse(),
+				"the helper lock must be released when the wait ends")
+		},
+	)
 
 	It("refuses to run a card another consumer already consumed", func() {
 		card := approveRunCard("echo hi", dir, approveLabel)

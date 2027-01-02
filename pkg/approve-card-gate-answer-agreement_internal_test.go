@@ -51,9 +51,21 @@ type agreementShape struct {
 // rules (operator word and script file), each at the approve-run helper's
 // stored `risk: risk` and at a non-risk declaration.
 var agreementShapes = []agreementShape{
-	{"own-daemon upgrade attention-controller, risk class", ownDaemonUpgradeAttentionController, pkg.ElevatedRisk},
-	{"own-daemon upgrade claude-wrapper, risk class", ownDaemonUpgradeClaudeWrapper, pkg.ElevatedRisk},
-	{"own-daemon upgrade attention-controller, routine", ownDaemonUpgradeAttentionController, pkg.RoutineRisk},
+	{
+		"own-daemon upgrade attention-controller, risk class",
+		ownDaemonUpgradeAttentionController,
+		pkg.ElevatedRisk,
+	},
+	{
+		"own-daemon upgrade claude-wrapper, risk class",
+		ownDaemonUpgradeClaudeWrapper,
+		pkg.ElevatedRisk,
+	},
+	{
+		"own-daemon upgrade attention-controller, routine",
+		ownDaemonUpgradeAttentionController,
+		pkg.RoutineRisk,
+	},
 	{"brew info control, risk class", "brew info attention-controller", pkg.ElevatedRisk},
 	{"brew info control, routine", "brew info attention-controller", pkg.RoutineRisk},
 	{"other cask install, risk class", "brew install --cask firefox", pkg.ElevatedRisk},
@@ -182,11 +194,15 @@ var _ = Describe("the store's first target agrees with gate-answer-check", func(
 	It("never manager-targets a card gate-answer-check refuses to every manager", func() {
 		wrapper := agreementClaudeWrapper()
 		if wrapper == "" {
-			Skip("claude-supervisor is not installed here — the agreement spec drives its gate-answer-check")
+			Skip(
+				"claude-supervisor is not installed here — the agreement spec drives its gate-answer-check",
+			)
 		}
 		tierer := pkg.NewDefaultPermissionTierer("")
 		if tierer == nil {
-			Skip("claude-supervisor permission classifier absent; cannot drive the store's real classifier")
+			Skip(
+				"claude-supervisor permission classifier absent; cannot drive the store's real classifier",
+			)
 		}
 
 		// The fake vault tree: one task page stamped with the producer (so the
@@ -198,12 +214,16 @@ var _ = Describe("the store's first target agrees with gate-answer-check", func(
 		Expect(os.MkdirAll(filepath.Join(vaultRoot, "24 Goals"), 0o755)).To(Succeed())
 		Expect(os.WriteFile(
 			filepath.Join(vaultRoot, "25 Tasks", "Own Task.md"),
-			[]byte("---\nclaude_session_id: "+agreementProducerSession+"\n---\n\n# Impact\n\nstub\n"),
+			[]byte(
+				"---\nclaude_session_id: "+agreementProducerSession+"\n---\n\n# Impact\n\nstub\n",
+			),
 			0o644,
 		)).To(Succeed())
 		Expect(os.WriteFile(
 			filepath.Join(vaultRoot, "24 Goals", agreementGoal+".md"),
-			[]byte("---\nclaude_session_id: "+agreementManagerSession+"\n---\n\n# Tasks\n\n- [ ] [[Own Task]]\n"),
+			[]byte(
+				"---\nclaude_session_id: "+agreementManagerSession+"\n---\n\n# Tasks\n\n- [ ] [[Own Task]]\n",
+			),
 			0o644,
 		)).To(Succeed())
 

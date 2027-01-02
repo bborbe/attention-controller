@@ -47,7 +47,8 @@ var _ = Describe("kept-answer flood collaborators", func() {
 			ledger := &mocks.SessionLedgerRowReader{}
 			ledger.GetReturns(pkg.SessionLedgerEntry{EndedAt: ended}, found, err)
 
-			got, gotFound, gotErr := pkg.NewLedgerLastTurnEndLookup(ledger).LastTurnEndedAt(ctx, "session-1")
+			got, gotFound, gotErr := pkg.NewLedgerLastTurnEndLookup(ledger).
+				LastTurnEndedAt(ctx, "session-1")
 
 			Expect(got).To(Equal(expected))
 			Expect(gotFound).To(Equal(found), "a row without an end is not a missing row")

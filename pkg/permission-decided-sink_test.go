@@ -360,72 +360,78 @@ var _ = Describe("StoreEventSink decided permission prompts", func() {
 		Expect(store.requests[0].GateHeld).To(BeTrue())
 	})
 
-	It("suppresses a repeat identical ask when the decision row is newer than the previous close", func() {
-		now := time.Now()
-		path := filepath.Join(GinkgoT().TempDir(), "permissions.jsonl")
-		detail := attnlog.ScrubDetail("Bash: ls")
-		itemID := attnlog.EventItemID("sid-1", "permission", detail)
-		writePermissionDecisionRow(path, permissionDecisionRowFixture{
-			at: now.Add(-1 * time.Second), sessionID: "sid-1", tool: "Bash",
-			key: "ls", decision: "allow",
-		})
-		prober := &sessionGateProber{sessions: map[string]*pkg.WrapperSession{
-			"sid-1": {Mode: "headless"},
-		}}
-		decider := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
-		sink := pkg.NewStoreEventSink(
-			store, nil,
-			pkg.WithEventIngestGateProber(prober),
-			pkg.WithEventIngestPermissionDecider(decider),
-		)
-		oldTS := float64(now.Add(-10*time.Second).UnixNano()) / float64(time.Second)
-		Expect(sink.Open(ctx, pkg.EventIngestRecord{
-			ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &oldTS,
-			Open: true, Detail: detail, Raw: []byte(`{}`),
-		})).To(Succeed())
-		closeTS := float64(now.Add(-2*time.Second).UnixNano()) / float64(time.Second)
-		Expect(sink.Close(ctx, pkg.EventIngestRecord{
-			ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &closeTS,
-			Open: false, Detail: detail, Raw: []byte(`{}`),
-		})).To(Succeed())
-		store.requests = nil
-		ts := float64(now.Add(-60*time.Second).UnixNano()) / float64(time.Second)
-		Expect(sink.Open(ctx, pkg.EventIngestRecord{
-			ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &ts,
-			Open: true, Detail: detail, Raw: []byte(`{}`),
-		})).To(Succeed())
+	It(
+		"suppresses a repeat identical ask when the decision row is newer than the previous close",
+		func() {
+			now := time.Now()
+			path := filepath.Join(GinkgoT().TempDir(), "permissions.jsonl")
+			detail := attnlog.ScrubDetail("Bash: ls")
+			itemID := attnlog.EventItemID("sid-1", "permission", detail)
+			writePermissionDecisionRow(path, permissionDecisionRowFixture{
+				at: now.Add(-1 * time.Second), sessionID: "sid-1", tool: "Bash",
+				key: "ls", decision: "allow",
+			})
+			prober := &sessionGateProber{sessions: map[string]*pkg.WrapperSession{
+				"sid-1": {Mode: "headless"},
+			}}
+			decider := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
+			sink := pkg.NewStoreEventSink(
+				store, nil,
+				pkg.WithEventIngestGateProber(prober),
+				pkg.WithEventIngestPermissionDecider(decider),
+			)
+			oldTS := float64(now.Add(-10*time.Second).UnixNano()) / float64(time.Second)
+			Expect(sink.Open(ctx, pkg.EventIngestRecord{
+				ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &oldTS,
+				Open: true, Detail: detail, Raw: []byte(`{}`),
+			})).To(Succeed())
+			closeTS := float64(now.Add(-2*time.Second).UnixNano()) / float64(time.Second)
+			Expect(sink.Close(ctx, pkg.EventIngestRecord{
+				ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &closeTS,
+				Open: false, Detail: detail, Raw: []byte(`{}`),
+			})).To(Succeed())
+			store.requests = nil
+			ts := float64(now.Add(-60*time.Second).UnixNano()) / float64(time.Second)
+			Expect(sink.Open(ctx, pkg.EventIngestRecord{
+				ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &ts,
+				Open: true, Detail: detail, Raw: []byte(`{}`),
+			})).To(Succeed())
 
-		Expect(store.requests).To(BeEmpty(),
-			"a decision row newer than the previous close belongs to this ask")
-	})
+			Expect(store.requests).To(BeEmpty(),
+				"a decision row newer than the previous close belongs to this ask")
+		},
+	)
 
-	It("does not suppress a first ask whose only decision row is older than the hook-write lag", func() {
-		now := time.Now()
-		path := filepath.Join(GinkgoT().TempDir(), "permissions.jsonl")
-		detail := attnlog.ScrubDetail("Bash: ls")
-		itemID := attnlog.EventItemID("sid-1", "permission", detail)
-		writePermissionDecisionRow(path, permissionDecisionRowFixture{
-			at: now.Add(-63 * time.Second), sessionID: "sid-1", tool: "Bash",
-			key: "ls", decision: "allow",
-		})
-		prober := &sessionGateProber{sessions: map[string]*pkg.WrapperSession{
-			"sid-1": {Mode: "headless"},
-		}}
-		decider := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
-		sink := pkg.NewStoreEventSink(
-			store, nil,
-			pkg.WithEventIngestGateProber(prober),
-			pkg.WithEventIngestPermissionDecider(decider),
-		)
-		ts := float64(now.Add(-60*time.Second).UnixNano()) / float64(time.Second)
-		Expect(sink.Open(ctx, pkg.EventIngestRecord{
-			ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &ts,
-			Open: true, Detail: detail, Raw: []byte(`{}`),
-		})).To(Succeed())
+	It(
+		"does not suppress a first ask whose only decision row is older than the hook-write lag",
+		func() {
+			now := time.Now()
+			path := filepath.Join(GinkgoT().TempDir(), "permissions.jsonl")
+			detail := attnlog.ScrubDetail("Bash: ls")
+			itemID := attnlog.EventItemID("sid-1", "permission", detail)
+			writePermissionDecisionRow(path, permissionDecisionRowFixture{
+				at: now.Add(-63 * time.Second), sessionID: "sid-1", tool: "Bash",
+				key: "ls", decision: "allow",
+			})
+			prober := &sessionGateProber{sessions: map[string]*pkg.WrapperSession{
+				"sid-1": {Mode: "headless"},
+			}}
+			decider := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
+			sink := pkg.NewStoreEventSink(
+				store, nil,
+				pkg.WithEventIngestGateProber(prober),
+				pkg.WithEventIngestPermissionDecider(decider),
+			)
+			ts := float64(now.Add(-60*time.Second).UnixNano()) / float64(time.Second)
+			Expect(sink.Open(ctx, pkg.EventIngestRecord{
+				ItemID: itemID, SessionID: "sid-1", Kind: "permission", TS: &ts,
+				Open: true, Detail: detail, Raw: []byte(`{}`),
+			})).To(Succeed())
 
-		Expect(store.requests).To(HaveLen(1),
-			"a row older than the measured hook-write lag cannot be this ask's decision")
-	})
+			Expect(store.requests).To(HaveLen(1),
+				"a row older than the measured hook-write lag cannot be this ask's decision")
+		},
+	)
 
 	It("suppresses a first ask whose decision row sits within the hook-write lag", func() {
 		now := time.Now()

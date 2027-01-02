@@ -272,58 +272,64 @@ var _ = Describe("compact trio", func() {
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
 	})
 
-	It("TestTrioKeepsTheMarkWhenASendIsNotAccepted — a busy tick does not advance the byte mark", func() {
-		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+	It(
+		"TestTrioKeepsTheMarkWhenASendIsNotAccepted — a busy tick does not advance the byte mark",
+		func() {
+			store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
 
-		// prepare-compact is sent and its turn completes.
-		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
-		now = now.Add(pkg.CompactTrioQuiet)
-		completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
+			// prepare-compact is sent and its turn completes.
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+			now = now.Add(pkg.CompactTrioQuiet)
+			completeCommand(pkg.CompactTrioCommands[0], now.Add(-2*stdtime.Minute))
 
-		// /compact cannot be typed this tick: another delivery is typing, so
-		// nothing was sent and the mark must not move past prepare-compact's own
-		// turn.
-		carrier.typing = pkg.DeliveryBusy
-		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+			// /compact cannot be typed this tick: another delivery is typing, so
+			// nothing was sent and the mark must not move past prepare-compact's own
+			// turn.
+			carrier.typing = pkg.DeliveryBusy
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
 
-		// The next tick types it: the gate still sees prepare-compact's own
-		// completed turn.
-		carrier.typing = ""
-		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
-	})
+			// The next tick types it: the gate still sees prepare-compact's own
+			// completed turn.
+			carrier.typing = ""
+			Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+		},
+	)
 
-	It("TestTrioAfterARestartWaitsForAnUnfinishedCommand — a restart does not retype into a running turn", func() {
-		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+	It(
+		"TestTrioAfterARestartWaitsForAnUnfinishedCommand — a restart does not retype into a running turn",
+		func() {
+			store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
 
-		// The previous process sent prepare-compact and its turn is still
-		// running: the transcript carries the command record with no completion
-		// record after it.
-		appendTranscriptRecords(
-			transcriptPath,
-			`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n",
-			now.Add(-2*stdtime.Minute),
-		)
+			// The previous process sent prepare-compact and its turn is still
+			// running: the transcript carries the command record with no completion
+			// record after it.
+			appendTranscriptRecords(
+				transcriptPath,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n",
+				now.Add(-2*stdtime.Minute),
+			)
 
-		// A restarted job has no in-memory progress: the transcript is the only
-		// proof of the previous command's turn.
-		restarted := pkg.NewCompactTrioJob(
-			store, carrier, writer, transcripts, pkg.CompactTrioInterval, clock,
-		)
-		Expect(restarted.AdvanceOnce(context.Background())).To(Succeed())
-		Expect(carrier.sent).To(BeEmpty())
+			// A restarted job has no in-memory progress: the transcript is the only
+			// proof of the previous command's turn.
+			restarted := pkg.NewCompactTrioJob(
+				store, carrier, writer, transcripts, pkg.CompactTrioInterval, clock,
+			)
+			Expect(restarted.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(BeEmpty())
 
-		// The turn finishes: the restarted job may type again.
-		appendTranscriptRecords(
-			transcriptPath,
-			"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-			now.Add(-2*stdtime.Minute),
-		)
-		Expect(restarted.AdvanceOnce(context.Background())).To(Succeed())
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
-	})
+			// The turn finishes: the restarted job may type again.
+			appendTranscriptRecords(
+				transcriptPath,
+				"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+				now.Add(-2*stdtime.Minute),
+			)
+			Expect(restarted.AdvanceOnce(context.Background())).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+		},
+	)
 
 	It("TestTrioWaitsForABusyComposer — nothing is typed into a composer holding text", func() {
 		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)

@@ -85,28 +85,31 @@ var _ = Describe("sent_unrecorded operator notice", func() {
 		return found
 	}
 
-	It("raises exactly one operator-visible notice when a delivery becomes sent_unrecorded", func() {
-		item := pushQuestion("question-1")
-		answered := answerHeld(item)
+	It(
+		"raises exactly one operator-visible notice when a delivery becomes sent_unrecorded",
+		func() {
+			item := pushQuestion("question-1")
+			answered := answerHeld(item)
 
-		marked, err := store.MarkSentUnrecorded(ctx, item.ItemID, answered.AnsweredAt)
-		Expect(err).To(BeNil())
-		Expect(marked.AnswerDelivery).To(Equal(pkg.SentUnrecordedAnswerDelivery))
+			marked, err := store.MarkSentUnrecorded(ctx, item.ItemID, answered.AnsweredAt)
+			Expect(err).To(BeNil())
+			Expect(marked.AnswerDelivery).To(Equal(pkg.SentUnrecordedAnswerDelivery))
 
-		found := notices()
-		Expect(found).To(HaveLen(1))
-		notice := found[0]
-		Expect(notice.State).To(Equal(pkg.OpenState))
-		Expect(notice.AnswerMechanism).To(Equal(pkg.AckAnswerMechanism))
-		Expect(notice.DedupKey.String()).To(Equal(
-			pkg.SentUnrecordedNoticeDedupPrefix + item.ItemID.String(),
-		))
-		Expect(notice.Payload.String()).To(ContainSubstring("Answer may not have arrived"))
-		Expect(string(notice.Context)).To(ContainSubstring(item.ItemID.String()))
-		Expect(notice.Payload.String()).NotTo(ContainSubstring("left"),
-			"the notice never carries the answer text")
-		Expect(string(notice.Context)).NotTo(ContainSubstring("left"))
-	})
+			found := notices()
+			Expect(found).To(HaveLen(1))
+			notice := found[0]
+			Expect(notice.State).To(Equal(pkg.OpenState))
+			Expect(notice.AnswerMechanism).To(Equal(pkg.AckAnswerMechanism))
+			Expect(notice.DedupKey.String()).To(Equal(
+				pkg.SentUnrecordedNoticeDedupPrefix + item.ItemID.String(),
+			))
+			Expect(notice.Payload.String()).To(ContainSubstring("Answer may not have arrived"))
+			Expect(string(notice.Context)).To(ContainSubstring(item.ItemID.String()))
+			Expect(notice.Payload.String()).NotTo(ContainSubstring("left"),
+				"the notice never carries the answer text")
+			Expect(string(notice.Context)).NotTo(ContainSubstring("left"))
+		},
+	)
 
 	It("raises no second notice on a repeated mark", func() {
 		item := pushQuestion("question-2")

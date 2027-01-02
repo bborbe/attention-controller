@@ -203,11 +203,14 @@ var _ = Describe("an approve card installing one of our own daemons through Home
 	// The real classifier, per operator-only form. Skipped when claude-wrapper is
 	// not installed (CI has no marketplace clone); this is the classifier-named
 	// evidence on the operator's machine.
-	DescribeTable("the real classifier rates the own-daemon installs operator",
+	DescribeTable(
+		"the real classifier rates the own-daemon installs operator",
 		func(command, wantTier string, wantOperator bool) {
 			tierer := pkg.NewDefaultPermissionTierer("")
 			if tierer == nil {
-				Skip("claude-supervisor permission classifier absent; cannot drive the real classifier")
+				Skip(
+					"claude-supervisor permission classifier absent; cannot drive the real classifier",
+				)
 			}
 			tier, err := tierer.ClassifyPayload(ctx, "Bash: "+command)
 			Expect(err).To(BeNil())
@@ -224,12 +227,42 @@ var _ = Describe("an approve card installing one of our own daemons through Home
 				Expect(item.EscalateAt).ToNot(BeNil())
 			}
 		},
-		Entry("upgrade attention-controller", ownDaemonUpgradeAttentionController, pkg.RoutineBashTierOperator, true),
-		Entry("upgrade claude-wrapper", ownDaemonUpgradeClaudeWrapper, pkg.RoutineBashTierOperator, true),
-		Entry("install attention-controller", ownDaemonInstallAttentionController, pkg.RoutineBashTierOperator, true),
-		Entry("reinstall claude-wrapper", ownDaemonReinstallClaudeWrapper, pkg.RoutineBashTierOperator, true),
-		Entry("brew info control", "brew info attention-controller", pkg.RoutineBashTierManager, false),
-		Entry("other cask control", "brew install --cask firefox", pkg.RoutineBashTierManager, false),
+		Entry(
+			"upgrade attention-controller",
+			ownDaemonUpgradeAttentionController,
+			pkg.RoutineBashTierOperator,
+			true,
+		),
+		Entry(
+			"upgrade claude-wrapper",
+			ownDaemonUpgradeClaudeWrapper,
+			pkg.RoutineBashTierOperator,
+			true,
+		),
+		Entry(
+			"install attention-controller",
+			ownDaemonInstallAttentionController,
+			pkg.RoutineBashTierOperator,
+			true,
+		),
+		Entry(
+			"reinstall claude-wrapper",
+			ownDaemonReinstallClaudeWrapper,
+			pkg.RoutineBashTierOperator,
+			true,
+		),
+		Entry(
+			"brew info control",
+			"brew info attention-controller",
+			pkg.RoutineBashTierManager,
+			false,
+		),
+		Entry(
+			"other cask control",
+			"brew install --cask firefox",
+			pkg.RoutineBashTierManager,
+			false,
+		),
 		Entry("read-only control", "ls -la", pkg.RoutineBashTierAllowlist, false),
 	)
 })

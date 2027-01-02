@@ -462,8 +462,11 @@ var _ = Describe("transcript reader", func() {
 		})
 
 		It("reads only the bytes appended since the last poll", func() {
-			path := writeTranscript(root, sessionID,
-				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n")
+			path := writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"role":"user","content":"<command-name>/vault-cli:prepare-compact</command-name>"}}`+"\n",
+			)
 			cast, ok := reader.(*transcriptReader)
 			Expect(ok).To(BeTrue())
 			var read int64

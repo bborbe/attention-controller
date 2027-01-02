@@ -206,7 +206,9 @@ var _ = Describe("transcript messages cache", func() {
 		path := writeTranscript(closer("a message far longer than the budget"))
 		cache := newTranscriptMessagesCache()
 
-		Expect(cache.FinalAsk(ctx, path, 1700000000)).To(Equal("pick — 1. a message far longer than the budget"),
+		Expect(
+			cache.FinalAsk(ctx, path, 1700000000),
+		).To(Equal("pick — 1. a message far longer than the budget"),
 			"the read still answers")
 		Expect(cache.entries).To(BeEmpty(), "an oversized reading must not be retained")
 	})

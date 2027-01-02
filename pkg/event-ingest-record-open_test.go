@@ -192,7 +192,9 @@ var _ = Describe("Event ingest keeps a question open while the record names it",
 		// ask time must be now — a fixed 2023 ts makes the card expire at once.
 		permissionOpen := fmt.Sprintf(
 			`{"item_id":%q,"session_id":%q,"kind":"permission","detail":"Bash: ls","ts":%.0f,"type":"open"}`,
-			hookItemID, sessionID, float64(time.Now().Unix()),
+			hookItemID,
+			sessionID,
+			float64(time.Now().Unix()),
 		)
 		writeEvents(permissionOpen, closeLine("SupersededByNewItem"))
 		openedAt := libtime.DateTime(time.Unix(1700000000, 0).UTC())
@@ -207,15 +209,18 @@ var _ = Describe("Event ingest keeps a question open while the record names it",
 			"a hook card with no tool_use_id carries the open line's item id as its question id")
 	})
 
-	It("closes the card when the record names a closer whose turn key equals the close line's ts", func() {
-		writeEvents(openLine, closeLine("SupersededByNewItem"))
-		ingestWith(recordWith(
-			openQuestion(sessionID+":closer:1700000020.000000"), time.Now(),
-		))
+	It(
+		"closes the card when the record names a closer whose turn key equals the close line's ts",
+		func() {
+			writeEvents(openLine, closeLine("SupersededByNewItem"))
+			ingestWith(recordWith(
+				openQuestion(sessionID+":closer:1700000020.000000"), time.Now(),
+			))
 
-		Expect(cardState()).To(Equal(pkg.ClosedState),
-			"the close line's ts is the close's own time, never the question's turn key")
-	})
+			Expect(cardState()).To(Equal(pkg.ClosedState),
+				"the close line's ts is the close's own time, never the question's turn key")
+		},
+	)
 
 	It("closes a closer card with no question id when the record names a closer", func() {
 		openNoTS := `{"item_id":"` + hookItemID + `","session_id":"` + sessionID +

@@ -1204,7 +1204,11 @@ func runCommand(
 	// while this helper also does. Fails closed: a helper that cannot take the
 	// lock refuses to post rather than run unguarded.
 	if err := markHelperWaiting(ctx, opts, key, ""); err != nil {
-		fmt.Fprintf(opts.Stdout, "REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n", err)
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n",
+			err,
+		)
 		return exitRefused
 	}
 	item, err := opts.Store.Post(
