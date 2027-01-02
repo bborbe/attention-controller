@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.190.0
 
 - feat: **an approve-run card binds the code version it was asked for, and a moved version stops the run.** Every card names its version on a `version:` line: the cwd checkout's commit plus a fingerprint of its modified tracked files (`git <sha> clean|dirty <state>`), a caller-named remote version resolved with `git ls-remote` (via `-version-repo` / `-version-ref` / `-version-path`, rendered `remote <repo> <ref> <sha> [path]`), or `none` for a cwd outside git. The helper and the resident executor re-resolve the version directly before the start; a difference — or an unresolvable current version — stops the run with `VERSION MOVED:` / `VERSION UNRESOLVED:` and exit code 7, records a `failed` attempt naming old and new version on the card record, and the helper and executor clear the citation so the next run asks again for the new version. A card with no version line (or a non-git cwd) runs as before. `cmd/approve-run/version.go`, `cmd/approve-run/version_test.go`, `cmd/approve-run/main.go`, `cmd/approve-run/executor.go`, `docs/approve-run-state.md`. Task: 7FB2EE71-E8FB-4161-80ED-48CFCEFB6356
 
