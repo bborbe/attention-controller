@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	berrors "github.com/bborbe/errors"
+	"github.com/golang/glog"
 )
 
 // versionKind classifies what an approve-run card's command is bound to.
@@ -309,7 +311,14 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	start := time.Now()
 	if err := cmd.Run(); err != nil {
+		glog.Warningf(
+			"git %s failed elapsed_ms=%d err=%v",
+			strings.Join(full, " "),
+			time.Since(start).Milliseconds(),
+			err,
+		)
 		return "", berrors.Wrapf(
 			ctx,
 			err,
@@ -318,6 +327,12 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 			strings.TrimSpace(stderr.String()),
 		)
 	}
+	glog.Infof(
+		"git %s ok bytes=%d elapsed_ms=%d",
+		strings.Join(full, " "),
+		stdout.Len(),
+		time.Since(start).Milliseconds(),
+	)
 	return strings.TrimRight(stdout.String(), "\n"), nil
 }
 
