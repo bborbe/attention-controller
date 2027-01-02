@@ -225,88 +225,91 @@ var _ = Describe("attention store history answered_at filter", func() {
 		Expect(idsOf(rebuilt)).To(ConsistOf(clientSideWindow(from, to)))
 	})
 
-	It("indexes an answer written mid-build, errors concurrent filtered reads, and blocks no read", func() {
-		from := base
-		to := base.Add(time.Hour)
-		first := pushAt(base.Add(-2*time.Hour), "session-a", "first")
-		answerAt(base.Add(10*time.Minute), first.ItemID)
-		second := pushAt(base.Add(-2*time.Hour), "session-a", "second")
-		answerAt(base.Add(20*time.Minute), second.ItemID)
-		midBuild := pushAt(base.Add(-2*time.Hour), "session-a", "mid-build")
+	It(
+		"indexes an answer written mid-build, errors concurrent filtered reads, and blocks no read",
+		func() {
+			from := base
+			to := base.Add(time.Hour)
+			first := pushAt(base.Add(-2*time.Hour), "session-a", "first")
+			answerAt(base.Add(10*time.Minute), first.ItemID)
+			second := pushAt(base.Add(-2*time.Hour), "session-a", "second")
+			answerAt(base.Add(20*time.Minute), second.ItemID)
+			midBuild := pushAt(base.Add(-2*time.Hour), "session-a", "mid-build")
 
-		// Simulate a migrated store: the fresh-store pushes above marked the index
-		// built, so drop it to force the lazy batched build on the next read.
-		err := db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-			if err := tx.DeleteBucket(ctx, attentionAnsweredAtIndexBucketName); err != nil &&
-				!isNotFound(err) {
-				return err
-			}
-			if err := tx.DeleteBucket(ctx, answeredAtIndexBuildStateBucketName); err != nil &&
-				!isNotFound(err) {
-				return err
-			}
-			return nil
-		})
-		Expect(err).NotTo(HaveOccurred())
-
-		originalBatch := answeredAtIndexBuildBatchSize
-		originalHook := answeredAtIndexBatchHook
-		DeferCleanup(func() {
-			answeredAtIndexBuildBatchSize = originalBatch
-			answeredAtIndexBatchHook = originalHook
-		})
-		answeredAtIndexBuildBatchSize = 1
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		var once sync.Once
-		var releaseOnce sync.Once
-		releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
-		DeferCleanup(releaseBuild)
-		answeredAtIndexBatchHook = func() {
-			once.Do(func() {
-				close(entered)
-				<-release
+			// Simulate a migrated store: the fresh-store pushes above marked the index
+			// built, so drop it to force the lazy batched build on the next read.
+			err := db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+				if err := tx.DeleteBucket(ctx, attentionAnsweredAtIndexBucketName); err != nil &&
+					!isNotFound(err) {
+					return err
+				}
+				if err := tx.DeleteBucket(ctx, answeredAtIndexBuildStateBucketName); err != nil &&
+					!isNotFound(err) {
+					return err
+				}
+				return nil
 			})
-		}
+			Expect(err).NotTo(HaveOccurred())
 
-		filter := HistoryFilter{
-			AnsweredFrom: ptrUTCTime(from),
-			AnsweredTo:   ptrUTCTime(to),
-		}
-		type result struct {
-			items Items
-			err   error
-		}
-		done := make(chan result, 1)
-		go func() {
-			items, err := store.History(ctx, 0, 0, filter)
-			done <- result{items: items, err: err}
-		}()
-		<-entered
+			originalBatch := answeredAtIndexBuildBatchSize
+			originalHook := answeredAtIndexBatchHook
+			DeferCleanup(func() {
+				answeredAtIndexBuildBatchSize = originalBatch
+				answeredAtIndexBatchHook = originalHook
+			})
+			answeredAtIndexBuildBatchSize = 1
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			var releaseOnce sync.Once
+			releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
+			DeferCleanup(releaseBuild)
+			answeredAtIndexBatchHook = func() {
+				once.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
 
-		// A filtered caller arriving mid-build gets a retryable error, never a
-		// partial page.
-		_, err = store.History(ctx, 0, 0, filter)
-		Expect(err).To(HaveOccurred())
-		Expect(stderrors.Is(err, ErrAnsweredAtIndexBuilding)).To(BeTrue())
+			filter := HistoryFilter{
+				AnsweredFrom: ptrUTCTime(from),
+				AnsweredTo:   ptrUTCTime(to),
+			}
+			type result struct {
+				items Items
+				err   error
+			}
+			done := make(chan result, 1)
+			go func() {
+				items, err := store.History(ctx, 0, 0, filter)
+				done <- result{items: items, err: err}
+			}()
+			<-entered
 
-		// An unfiltered read is not blocked by the paused build.
-		all, err := store.History(ctx, 0, 0)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(all).To(HaveLen(3))
+			// A filtered caller arriving mid-build gets a retryable error, never a
+			// partial page.
+			_, err = store.History(ctx, 0, 0, filter)
+			Expect(err).To(HaveOccurred())
+			Expect(stderrors.Is(err, ErrAnsweredAtIndexBuilding)).To(BeTrue())
 
-		// An answer arriving mid-build must still be in the index.
-		answerAt(base.Add(30*time.Minute), midBuild.ItemID)
-		releaseBuild()
+			// An unfiltered read is not blocked by the paused build.
+			all, err := store.History(ctx, 0, 0)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(all).To(HaveLen(3))
 
-		got := <-done
-		Expect(got.err).NotTo(HaveOccurred())
-		Expect(idsOf(got.items)).To(ConsistOf(
-			first.ItemID.String(),
-			second.ItemID.String(),
-			midBuild.ItemID.String(),
-		))
-	})
+			// An answer arriving mid-build must still be in the index.
+			answerAt(base.Add(30*time.Minute), midBuild.ItemID)
+			releaseBuild()
+
+			got := <-done
+			Expect(got.err).NotTo(HaveOccurred())
+			Expect(idsOf(got.items)).To(ConsistOf(
+				first.ItemID.String(),
+				second.ItemID.String(),
+				midBuild.ItemID.String(),
+			))
+		},
+	)
 
 	It("completes the build when the first batch has no answered items", func() {
 		from := base

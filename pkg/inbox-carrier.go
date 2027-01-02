@@ -55,7 +55,11 @@ type TabCarrier interface {
 // panes answers everything that is not a delivery. Its TypeIntoPane is not used, not
 // even when the inbox cannot be reached: a message the inbox may have accepted would
 // arrive twice.
-func NewInboxCarrier(inbox SessionInbox, panes TabCarrier, sessions SessionEntryReader) PaneCarrierAndLocator {
+func NewInboxCarrier(
+	inbox SessionInbox,
+	panes TabCarrier,
+	sessions SessionEntryReader,
+) PaneCarrierAndLocator {
 	return &inboxCarrier{TabCarrier: panes, inbox: inbox, sessions: sessions}
 }
 
@@ -97,13 +101,17 @@ func (c *inboxCarrier) AcquireTyping(ctx context.Context, sessionID string) (fun
 		return release, true
 	}
 	if !ok || turnID == "" {
-		glog.V(2).Infof("carrier=session-inbox session=%s typing turn refused, status=%d", shortID(target), status)
+		glog.V(2).
+			Infof("carrier=session-inbox session=%s typing turn refused, status=%d", shortID(target), status)
 		release()
 		return nil, false
 	}
 	return func() {
 		if !c.returnTypingTurn(ctx, target, turnID) {
-			glog.Warningf("carrier=session-inbox session=%s typing turn was over before it was returned", shortID(target))
+			glog.Warningf(
+				"carrier=session-inbox session=%s typing turn was over before it was returned",
+				shortID(target),
+			)
 		}
 		release()
 	}, true
@@ -171,7 +179,10 @@ func (c *inboxCarrier) deliver(
 	if !bare {
 		return c.deliverAnswer(ctx, ids, target, delivery, text)
 	}
-	message := SessionInboxMessage{Text: renderBoardAnswerLine(delivery, text, true), ExpiresIn: inboxLineExpiry}
+	message := SessionInboxMessage{
+		Text:      renderBoardAnswerLine(delivery, text, true),
+		ExpiresIn: inboxLineExpiry,
+	}
 	return c.deliverLine(ctx, ids, target, delivery, message, strings.HasPrefix(message.Text, "/"))
 }
 
@@ -329,7 +340,10 @@ func pendingOrDone(items []SessionInboxItem, text string) (SessionInboxItem, boo
 
 // noTab answers for a session that is no live tab here, with the pane carrier's
 // reason, which the callers know.
-func (c *inboxCarrier) noTab(ctx context.Context, delivery *PaneDelivery) (DeliveryVerdict, string) {
+func (c *inboxCarrier) noTab(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) (DeliveryVerdict, string) {
 	verdict, _, reason := c.Locate(ctx, delivery)
 	if verdict == DeliveryOK {
 		return DeliveryNoPane, "session " + shortID(delivery.SessionID) + " is no tab session"

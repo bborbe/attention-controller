@@ -149,37 +149,44 @@ var _ = Describe("AttentionBoardReadHandler record card join and backing", func(
 		Expect(board[0].QuestionID).To(Equal("q-lag"))
 	})
 
-	It("keeps an operator-targeted card from a manager-owned record and hides its manager-targeted twin", func() {
-		managerOwned := record("s-mgr", "q-escalated", pkg.PermissionToolSessionRecordQuestionChannel)
-		managerOwned.Owner = "goal:Some Goal"
-		records.ListReturns(pkg.SessionRecords{managerOwned}, nil)
-		operatorCard := pkg.Item{
-			ItemID:          "card-escalated",
-			ProducerID:      "s-mgr",
-			ProducerKind:    pkg.SessionProducerKind,
-			ProvenanceClass: pkg.HookProvenanceClass,
-			LivenessRef:     "session:s-mgr",
-			Payload:         "escalated",
-			State:           pkg.OpenState,
-			AnswerMechanism: pkg.MessageAnswerMechanism,
-			Target:          pkg.OperatorTarget,
-			QuestionID:      "q-escalated",
-			CreatedAt:       now,
-		}
-		store.ReadBoardReturns(pkg.Items{operatorCard}, nil)
+	It(
+		"keeps an operator-targeted card from a manager-owned record and hides its manager-targeted twin",
+		func() {
+			managerOwned := record(
+				"s-mgr",
+				"q-escalated",
+				pkg.PermissionToolSessionRecordQuestionChannel,
+			)
+			managerOwned.Owner = "goal:Some Goal"
+			records.ListReturns(pkg.SessionRecords{managerOwned}, nil)
+			operatorCard := pkg.Item{
+				ItemID:          "card-escalated",
+				ProducerID:      "s-mgr",
+				ProducerKind:    pkg.SessionProducerKind,
+				ProvenanceClass: pkg.HookProvenanceClass,
+				LivenessRef:     "session:s-mgr",
+				Payload:         "escalated",
+				State:           pkg.OpenState,
+				AnswerMechanism: pkg.MessageAnswerMechanism,
+				Target:          pkg.OperatorTarget,
+				QuestionID:      "q-escalated",
+				CreatedAt:       now,
+			}
+			store.ReadBoardReturns(pkg.Items{operatorCard}, nil)
 
-		board := readBoard()
-		Expect(board).To(HaveLen(1))
-		Expect(board[0].QuestionID).To(Equal("q-escalated"))
-		Expect(board[0].Board.QuestionBacked).To(BeTrue())
+			board := readBoard()
+			Expect(board).To(HaveLen(1))
+			Expect(board[0].QuestionID).To(Equal("q-escalated"))
+			Expect(board[0].Board.QuestionBacked).To(BeTrue())
 
-		// The same manager-owned record with a manager-targeted card is not the
-		// operator's.
-		managerCard := operatorCard
-		managerCard.Target = pkg.Target("goal:Some Goal")
-		store.ReadBoardReturns(pkg.Items{managerCard}, nil)
-		Expect(readBoard()).To(BeEmpty())
-	})
+			// The same manager-owned record with a manager-targeted card is not the
+			// operator's.
+			managerCard := operatorCard
+			managerCard.Target = pkg.Target("goal:Some Goal")
+			store.ReadBoardReturns(pkg.Items{managerCard}, nil)
+			Expect(readBoard()).To(BeEmpty())
+		},
+	)
 
 	It("advertises release only for a backed permission card on a permission channel", func() {
 		records.ListReturns(pkg.SessionRecords{

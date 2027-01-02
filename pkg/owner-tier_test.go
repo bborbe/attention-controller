@@ -1003,21 +1003,24 @@ var _ = Describe("NextTier with an absent record", func() {
 		Expect(lifted).To(BeFalse())
 	})
 
-	It("lifts a fleet manager's fleet-target card via the registry when the record is absent", func() {
-		scope := &managerScope{
-			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{}},
-			managers:      map[string][]pkg.Target{},
-			topics:        map[string]string{},
-		}
-		tiers := pkg.NewOwnerTier(
-			ledger, scope, sessionRecordStoreWith(),
-			fleetRegistry{sessions: []string{"fleet-mgr"}},
-		)
+	It(
+		"lifts a fleet manager's fleet-target card via the registry when the record is absent",
+		func() {
+			scope := &managerScope{
+				stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{}},
+				managers:      map[string][]pkg.Target{},
+				topics:        map[string]string{},
+			}
+			tiers := pkg.NewOwnerTier(
+				ledger, scope, sessionRecordStoreWith(),
+				fleetRegistry{sessions: []string{"fleet-mgr"}},
+			)
 
-		next, lifted := nextTierOf(tiers).NextTier(ctx, "fleet-mgr", pkg.FleetTarget)
-		Expect(lifted).To(BeTrue())
-		Expect(next).To(Equal(pkg.OperatorTarget))
-	})
+			next, lifted := nextTierOf(tiers).NextTier(ctx, "fleet-mgr", pkg.FleetTarget)
+			Expect(lifted).To(BeTrue())
+			Expect(next).To(Equal(pkg.OperatorTarget))
+		},
+	)
 })
 
 // incompleteLines returns the log lines naming an incomplete record.

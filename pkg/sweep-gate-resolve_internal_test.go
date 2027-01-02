@@ -480,7 +480,9 @@ var _ = Describe("sweep gate classifier port", func() {
 
 		It("returns the read error when the log file exists but could not be read", func() {
 			client := &sweepGateLogErrorClient{exists: true}
-			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.tasks = []vaultapi.TaskItem{
+				{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}},
+			}
 			client.documents = map[string]vaultapi.TaskDocument{
 				"1": {ID: "1", Body: sweepGateFixture},
 			}
@@ -493,7 +495,9 @@ var _ = Describe("sweep gate classifier port", func() {
 
 		It("treats an absent log file as no log file, not as a read failure", func() {
 			client := &sweepGateLogErrorClient{exists: false}
-			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.tasks = []vaultapi.TaskItem{
+				{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}},
+			}
 			client.documents = map[string]vaultapi.TaskDocument{
 				"1": {ID: "1", Body: sweepGateFixture},
 			}
@@ -509,7 +513,9 @@ var _ = Describe("sweep gate classifier port", func() {
 
 		It("propagates an error when the log file's existence cannot be determined", func() {
 			client := &sweepGateLogErrorClient{existsErr: errors.New("vault-api unavailable")}
-			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.tasks = []vaultapi.TaskItem{
+				{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}},
+			}
 			client.documents = map[string]vaultapi.TaskDocument{
 				"1": {ID: "1", Body: sweepGateFixture},
 			}

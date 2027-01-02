@@ -842,20 +842,23 @@ var _ = Describe("TestLongCommandPrefixSelectsItsOwnCard", func() {
 		Expect(selected.ItemID).To(Equal(pkg.ItemID("item-1")))
 	})
 
-	It("TestLongCommandPrefixSelectsItsOwnCard scrubs a credential inside the prefix like the stored payload", func() {
-		command := "echo " + strings.Repeat("x", 400) + " --MY_TOKEN=supersecretvalue123456"
-		prefix := expectFor(command)
-		Expect(prefix).ToNot(ContainSubstring("supersecretvalue123456"))
-		items := pkg.Items{
-			newItemFixture(func(i *pkg.Item) {
-				i.ItemID = pkg.ItemID("item-1")
-				i.Payload = pkg.Payload(attnlog.ScrubDetail("Bash: " + command))
-			}),
-		}
-		selected, reason := selectItem(items, "session-1", prefix, selectionNotBefore)
-		Expect(reason).To(BeEmpty())
-		Expect(selected.ItemID).To(Equal(pkg.ItemID("item-1")))
-	})
+	It(
+		"TestLongCommandPrefixSelectsItsOwnCard scrubs a credential inside the prefix like the stored payload",
+		func() {
+			command := "echo " + strings.Repeat("x", 400) + " --MY_TOKEN=supersecretvalue123456"
+			prefix := expectFor(command)
+			Expect(prefix).ToNot(ContainSubstring("supersecretvalue123456"))
+			items := pkg.Items{
+				newItemFixture(func(i *pkg.Item) {
+					i.ItemID = pkg.ItemID("item-1")
+					i.Payload = pkg.Payload(attnlog.ScrubDetail("Bash: " + command))
+				}),
+			}
+			selected, reason := selectItem(items, "session-1", prefix, selectionNotBefore)
+			Expect(reason).To(BeEmpty())
+			Expect(selected.ItemID).To(Equal(pkg.ItemID("item-1")))
+		},
+	)
 })
 
 var _ = Describe("TestStaleCardForAnotherGateIsRefused", func() {

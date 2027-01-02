@@ -442,7 +442,9 @@ var _ = Describe("auto compact", func() {
 
 		restarted := restartedCompactJob()
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "the card starts no second trio")
+		Expect(
+			carrier.sent,
+		).To(Equal(pkg.CompactTrioCommands[:1]), "the card starts no second trio")
 		Expect(store.PushCallCount()).To(Equal(1), "the interrupted sequence is reported")
 		_, request := store.PushArgsForCall(0)
 		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
@@ -614,7 +616,11 @@ var _ = Describe("auto compact", func() {
 					Reason:      reason,
 					AttemptedAt: &attempted,
 				}
-				return &pkg.DeliveryAttempt{ItemID: itemID, Carrier: carrierName, Outcome: outcome}, nil
+				return &pkg.DeliveryAttempt{
+					ItemID:  itemID,
+					Carrier: carrierName,
+					Outcome: outcome,
+				}, nil
 			},
 		)
 		store.DeliveryReportsCalls(
@@ -655,7 +661,9 @@ var _ = Describe("auto compact", func() {
 		now = now.Add(pkg.CompactTrioQuiet)
 		driveTrio(job)
 
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "the approved card compacted the session")
+		Expect(
+			carrier.sent,
+		).To(Equal(pkg.CompactTrioCommands), "the approved card compacted the session")
 		pending, err := book.Pending(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pending).To(BeEmpty(), "the card's delivery settles the pending auto entry")
@@ -809,7 +817,9 @@ var _ = Describe("auto compact", func() {
 
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 
-		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "the new crossing runs its own trio")
+		Expect(
+			carrier.sent,
+		).To(Equal(pkg.CompactTrioCommands[:1]), "the new crossing runs its own trio")
 	})
 
 	It("TestAutoCompactFailedCardSettlesTheEntryFailedNotDelivered", func() {
@@ -926,7 +936,9 @@ var _ = Describe("auto compact", func() {
 		state, ok, err := book.State(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
-		Expect(state).To(Equal(pkg.AutoCompactPending), "the failed settle write left the entry pending")
+		Expect(
+			state,
+		).To(Equal(pkg.AutoCompactPending), "the failed settle write left the entry pending")
 
 		Expect(os.Remove(bookPath + ".tmp")).To(Succeed())
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
@@ -1017,7 +1029,11 @@ var _ = Describe("auto compact", func() {
 					Reason:      reason,
 					AttemptedAt: &attempted,
 				}
-				return &pkg.DeliveryAttempt{ItemID: itemID, Carrier: carrierName, Outcome: outcome}, nil
+				return &pkg.DeliveryAttempt{
+					ItemID:  itemID,
+					Carrier: carrierName,
+					Outcome: outcome,
+				}, nil
 			},
 		)
 		store.DeliveryReportsCalls(
@@ -1066,7 +1082,9 @@ var _ = Describe("auto compact", func() {
 		state, ok, err := book.State(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
-		Expect(state).To(Equal(pkg.AutoCompactRunning), "the failed settlement left the claimed entry running")
+		Expect(
+			state,
+		).To(Equal(pkg.AutoCompactRunning), "the failed settlement left the claimed entry running")
 
 		// The card stays held, so the next tick retries the settlement and sends
 		// nothing again — the pending entry cannot outlive the card.
@@ -1152,7 +1170,9 @@ var _ = Describe("auto compact", func() {
 		state, ok, err = book.State(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
-		Expect(state).To(Equal(pkg.AutoCompactRunning), "the re-arm did not clear the claimed entry")
+		Expect(
+			state,
+		).To(Equal(pkg.AutoCompactRunning), "the re-arm did not clear the claimed entry")
 
 		// post-compact is blocked (composer busy) past the boundary ceiling: the
 		// card sequence fails and its SC4 failure card is raised.
@@ -1221,7 +1241,11 @@ var _ = Describe("auto compact", func() {
 					Reason:      reason,
 					AttemptedAt: &attempted,
 				}
-				return &pkg.DeliveryAttempt{ItemID: itemID, Carrier: carrierName, Outcome: outcome}, nil
+				return &pkg.DeliveryAttempt{
+					ItemID:  itemID,
+					Carrier: carrierName,
+					Outcome: outcome,
+				}, nil
 			},
 		)
 		store.DeliveryReportsCalls(
@@ -1263,7 +1287,9 @@ var _ = Describe("auto compact", func() {
 		state, ok, err := book.State(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
-		Expect(state).To(Equal(pkg.AutoCompactRunning), "the failed settlement left the claimed entry running")
+		Expect(
+			state,
+		).To(Equal(pkg.AutoCompactRunning), "the failed settlement left the claimed entry running")
 
 		// The next tick retries the settlement from the card's failed report and
 		// raises the failure card with the card's own reason — not the restart
@@ -1279,7 +1305,9 @@ var _ = Describe("auto compact", func() {
 		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
 		Expect(strings.Contains(string(request.Payload), "no new compaction boundary")).To(BeTrue(),
 			"the card's own failure reason is reported: %s", request.Payload)
-		Expect(strings.Contains(string(request.Payload), "interrupted by a controller restart")).To(BeFalse())
+		Expect(
+			strings.Contains(string(request.Payload), "interrupted by a controller restart"),
+		).To(BeFalse())
 	})
 
 	It("TestAutoCompactClearedEntryRaisesNoFailureCard", func() {
@@ -1406,7 +1434,9 @@ var _ = Describe("auto compact", func() {
 		Expect(state).To(Equal(pkg.AutoCompactFailed))
 		Expect(store.PushCallCount()).To(Equal(1), "the card-left failure is reported once")
 		_, request := store.PushArgsForCall(0)
-		Expect(strings.Contains(string(request.Payload), "the compact card left the board")).To(BeTrue(),
+		Expect(
+			strings.Contains(string(request.Payload), "the compact card left the board"),
+		).To(BeTrue(),
 			"the card-left reason is reported: %s", request.Payload)
 	})
 })

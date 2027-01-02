@@ -153,25 +153,33 @@ var _ = Describe("delivered attempt settles a held menu answer", func() {
 		Expect(receipt).To(BeNil())
 	})
 
-	It("leaves an open answered card unchanged when the hook's attempt names no generation", func() {
-		item := pushMenu("menu-hook-no-generation")
-		answer(item.ItemID, "red")
+	It(
+		"leaves an open answered card unchanged when the hook's attempt names no generation",
+		func() {
+			item := pushMenu("menu-hook-no-generation")
+			answer(item.ItemID, "red")
 
-		_, err := store.RecordAttemptForAnswer(
-			ctx, item.ItemID, "supervisor:menu-answer-hook", pkg.DeliveredOutcome, "", sessionID,
-			nil,
-		)
-		Expect(err).To(BeNil())
+			_, err := store.RecordAttemptForAnswer(
+				ctx,
+				item.ItemID,
+				"supervisor:menu-answer-hook",
+				pkg.DeliveredOutcome,
+				"",
+				sessionID,
+				nil,
+			)
+			Expect(err).To(BeNil())
 
-		still, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(still.State).To(Equal(pkg.OpenState))
-		Expect(still.AnswerDelivery).To(BeEmpty())
+			still, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(still.State).To(Equal(pkg.OpenState))
+			Expect(still.AnswerDelivery).To(BeEmpty())
 
-		receipt, err := store.AnswerConsumptionFor(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(receipt).To(BeNil())
-	})
+			receipt, err := store.AnswerConsumptionFor(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(receipt).To(BeNil())
+		},
+	)
 
 	It("settles nothing on a failed attempt", func() {
 		item := pushMenu("menu-failed-no-settle")

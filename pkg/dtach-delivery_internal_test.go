@@ -586,19 +586,22 @@ var _ = Describe("dtach delivery", func() {
 			Expect(composerHoldsLine(obs, "short draft")).To(BeFalse())
 		})
 
-		It("classifies a draft on the continuation row below an empty prompt row as holding that line", func() {
-			screen := prefix +
-				"\x1b[m\r\r\n❯\u00a0\r\r\n  one line draft\r\r\n" +
-				rule + status
-			obs := observeComposerText(screen)
-			Expect(obs.State).To(Equal(ComposerBusy))
-			Expect(obs.Live).To(BeTrue())
-			Expect(composerHoldsLine(obs, "one line draft")).To(BeTrue())
-			Expect(composerHoldsLine(obs, "one line")).To(BeFalse(),
-				"a prefix of the line is not the line")
-			Expect(composerHoldsLine(obs, "one line draft plus extra words")).To(BeFalse(),
-				"the composer holds less than the wanted line")
-		})
+		It(
+			"classifies a draft on the continuation row below an empty prompt row as holding that line",
+			func() {
+				screen := prefix +
+					"\x1b[m\r\r\n❯\u00a0\r\r\n  one line draft\r\r\n" +
+					rule + status
+				obs := observeComposerText(screen)
+				Expect(obs.State).To(Equal(ComposerBusy))
+				Expect(obs.Live).To(BeTrue())
+				Expect(composerHoldsLine(obs, "one line draft")).To(BeTrue())
+				Expect(composerHoldsLine(obs, "one line")).To(BeFalse(),
+					"a prefix of the line is not the line")
+				Expect(composerHoldsLine(obs, "one line draft plus extra words")).To(BeFalse(),
+					"the composer holds less than the wanted line")
+			},
+		)
 
 		It("matches a line below several leading empty rows", func() {
 			obs := ComposerObservation{

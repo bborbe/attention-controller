@@ -96,16 +96,19 @@ var _ = Describe("worker_exited close reason", func() {
 		now = libtime.DateTime(now.Time().Add(pkg.ManagerTierAnswerGrace + time.Second))
 	}
 
-	It("closes a tier-manager held permission card on an arm-less close with worker_exited", func() {
-		item := pushPermission("worker-exited-close")
-		holdForManager(item)
-		advancePastGrace()
+	It(
+		"closes a tier-manager held permission card on an arm-less close with worker_exited",
+		func() {
+			item := pushPermission("worker-exited-close")
+			holdForManager(item)
+			advancePastGrace()
 
-		got, err := store.CloseWithReason(ctx, item.ItemID, workerExitedReason)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(pkg.ClosedState))
-		Expect(got.CloseReason).To(Equal(workerExitedReason))
-	})
+			got, err := store.CloseWithReason(ctx, item.ItemID, workerExitedReason)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(pkg.ClosedState))
+			Expect(got.CloseReason).To(Equal(workerExitedReason))
+		},
+	)
 
 	It("keeps refusing an arm-less close with no reason", func() {
 		item := pushPermission("worker-exited-no-reason")

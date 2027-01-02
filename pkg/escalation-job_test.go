@@ -184,7 +184,9 @@ var _ = Describe("EscalationJob", func() {
 		advance(pkg.GoalTierWindow)
 		Expect(job.EscalateOnce(ctx)).To(Succeed())
 
-		Expect(current().Target).To(Equal(pkg.Target("goal:G")), "an answered card is not escalated")
+		Expect(
+			current().Target,
+		).To(Equal(pkg.Target("goal:G")), "an answered card is not escalated")
 		Expect(current().AnsweredAt).ToNot(BeNil())
 	})
 })

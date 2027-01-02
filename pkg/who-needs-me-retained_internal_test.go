@@ -62,7 +62,11 @@ func largeLatencyTranscript(filler int) string {
 	return b.String()
 }
 
-func writeLargeFeedFixture(stateDir, projectsRoot string, sessions, rowsPerSession int, now time.Time) {
+func writeLargeFeedFixture(
+	stateDir, projectsRoot string,
+	sessions, rowsPerSession int,
+	now time.Time,
+) {
 	for i := 0; i < sessions; i++ {
 		sid := fmt.Sprintf("sess-%02d", i)
 		writeLatencyFile(
@@ -93,71 +97,74 @@ var _ = Describe("who-needs-me feed memory bound and transcript reuse", func() {
 		base = time.Now()
 	})
 
-	It("keeps retained memory under the configured bound with many rows and large transcripts", func() {
-		stateDir := GinkgoT().TempDir()
-		projectsRoot := GinkgoT().TempDir()
-		const sessions = 64
-		writeLargeFeedFixture(stateDir, projectsRoot, sessions, 3, base)
+	It(
+		"keeps retained memory under the configured bound with many rows and large transcripts",
+		func() {
+			stateDir := GinkgoT().TempDir()
+			projectsRoot := GinkgoT().TempDir()
+			const sessions = 64
+			writeLargeFeedFixture(stateDir, projectsRoot, sessions, 3, base)
 
-		tr := transcriptReaderForTest(projectsRoot)
-		reader := newSingleFlightReader(
-			&singleFlightStore{read: func(context.Context) (Items, error) {
-				return Items{}, nil
-			}},
-			base,
-		)
-		reader.transcripts = tr
-		reader.stateDir = stateDir
-		reader.panes = panesWithIDs{}
+			tr := transcriptReaderForTest(projectsRoot)
+			reader := newSingleFlightReader(
+				&singleFlightStore{read: func(context.Context) (Items, error) {
+					return Items{}, nil
+				}},
+				base,
+			)
+			reader.transcripts = tr
+			reader.stateDir = stateDir
+			reader.panes = panesWithIDs{}
 
-		var before runtime.MemStats
-		runtime.GC()
-		runtime.GC()
-		runtime.ReadMemStats(&before)
+			var before runtime.MemStats
+			runtime.GC()
+			runtime.GC()
+			runtime.ReadMemStats(&before)
 
-		var mu sync.Mutex
-		gates := 0
-		var peak uint64
-		reader.transcripts = measuringTranscripts{
-			TranscriptReader: tr,
-			onGate: func() {
-				mu.Lock()
-				gates++
-				atLast := gates == sessions
-				mu.Unlock()
-				if atLast {
-					runtime.GC()
-					runtime.GC()
-					var ms runtime.MemStats
-					runtime.ReadMemStats(&ms)
+			var mu sync.Mutex
+			gates := 0
+			var peak uint64
+			reader.transcripts = measuringTranscripts{
+				TranscriptReader: tr,
+				onGate: func() {
 					mu.Lock()
-					peak = ms.HeapAlloc
+					gates++
+					atLast := gates == sessions
 					mu.Unlock()
-				}
-			},
-		}
+					if atLast {
+						runtime.GC()
+						runtime.GC()
+						var ms runtime.MemStats
+						runtime.ReadMemStats(&ms)
+						mu.Lock()
+						peak = ms.HeapAlloc
+						mu.Unlock()
+					}
+				},
+			}
 
-		feed, err := reader.Read(ctx)
-		Expect(err).To(BeNil())
-		runtime.KeepAlive(feed)
-		mu.Lock()
-		measured := peak
-		mu.Unlock()
-		Expect(measured).NotTo(BeZero(), "the last session's GateEvidence ran")
-		Expect(int64(measured)-int64(before.HeapAlloc)).To(
-			BeNumerically("<", int64(whoNeedsMeRetainedBytesBound)),
-			"live heap at the end of the build stays under the configured bound",
-		)
+			feed, err := reader.Read(ctx)
+			Expect(err).To(BeNil())
+			runtime.KeepAlive(feed)
+			mu.Lock()
+			measured := peak
+			mu.Unlock()
+			Expect(measured).NotTo(BeZero(), "the last session's GateEvidence ran")
+			Expect(int64(measured)-int64(before.HeapAlloc)).To(
+				BeNumerically("<", int64(whoNeedsMeRetainedBytesBound)),
+				"live heap at the end of the build stays under the configured bound",
+			)
 
-		runtime.GC()
-		runtime.GC()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
-		Expect(int64(after.HeapAlloc)-int64(before.HeapAlloc)).To(
-			BeNumerically("<", int64(whoNeedsMeRetainedBytesBound)),
-			"retained heap after the build stays under the configured bound",
-		)
-	})
+			runtime.GC()
+			runtime.GC()
+			var after runtime.MemStats
+			runtime.ReadMemStats(&after)
+			Expect(int64(after.HeapAlloc)-int64(before.HeapAlloc)).To(
+				BeNumerically("<", int64(whoNeedsMeRetainedBytesBound)),
+				"retained heap after the build stays under the configured bound",
+			)
+		},
+	)
 
 	It("performs zero transcript reads on repeated reads of unchanged rows", func() {
 		stateDir := GinkgoT().TempDir()

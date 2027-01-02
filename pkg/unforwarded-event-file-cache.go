@@ -310,7 +310,15 @@ func (c *unforwardedEventFileCache) reuse(
 ) []unforwardedEventRecord {
 	records := pruneUnforwardedEvents(prior.records, since)
 	if len(records) != len(prior.records) {
-		c.store(path, prior.size, prior.modTime, prior.offset, prior.headHash, prior.tailHash, records)
+		c.store(
+			path,
+			prior.size,
+			prior.modTime,
+			prior.offset,
+			prior.headHash,
+			prior.tailHash,
+			records,
+		)
 	}
 	return records
 }
