@@ -15,6 +15,7 @@ import (
 	"time"
 
 	berrors "github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -311,12 +312,12 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	start := time.Now()
+	start := libtime.NewCurrentDateTime().Now()
 	if err := cmd.Run(); err != nil {
 		glog.Warningf(
 			"git %s failed elapsed_ms=%d err=%v",
 			strings.Join(full, " "),
-			time.Since(start).Milliseconds(),
+			time.Since(start.Time()).Milliseconds(),
 			err,
 		)
 		return "", berrors.Wrapf(
@@ -327,11 +328,11 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 			strings.TrimSpace(stderr.String()),
 		)
 	}
-	glog.Infof(
+	glog.V(1).Infof(
 		"git %s ok bytes=%d elapsed_ms=%d",
 		strings.Join(full, " "),
 		stdout.Len(),
-		time.Since(start).Milliseconds(),
+		time.Since(start.Time()).Milliseconds(),
 	)
 	return strings.TrimRight(stdout.String(), "\n"), nil
 }
