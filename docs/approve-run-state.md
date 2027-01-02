@@ -21,7 +21,9 @@ retry resume the card it already posted rather than mint a twin.
 
 The record holds the card the key currently cites (`item_id`), the payload, the
 `used_at` stamp, a decline cooldown, and a `consumed` list of every payload the
-helper has already executed.
+helper has already executed. `bound_version` is the version the cited card is
+bound to, and `version_stopped` records the reason of the last start a moved
+version stopped.
 
 It is **both state and evidence at once**, and that is the defect this page
 exists to prevent a reader from tripping over.
@@ -62,6 +64,66 @@ To run an already-consumed command again deliberately, cite its answer:
 ```bash
 attention-controller-approve-run --resume <item-id> --expect-option 'run it'
 ```
+
+## The bound version
+
+Every card the helper posts names the code version the command is bound to, on
+a `version:` line under the `cwd:` line:
+
+```
+version: git <40-hex commit> clean
+version: git <40-hex commit> dirty <16-hex state>
+version: remote <repo> <ref> <40-hex commit> [path]
+version: none
+```
+
+- `git` is the cwd checkout's `HEAD` commit. `dirty` is a fingerprint of the
+  modified tracked files (`git status --porcelain --untracked-files=no` plus the
+  `git diff HEAD --binary` content), so a later edit to an already-modified
+  tracked file is a moved version too. `clean` means no modified tracked file.
+- `remote` is a caller-named version (`-version-repo`, `-version-ref`, optional
+  `-version-path`): the ref is resolved with `git ls-remote` when the card is
+  posted and the card names the commit it resolved to. Use it when the command
+  runs code outside the cwd, e.g. `k8s-apply-publish.sh prod <component>`, whose
+  k8s-apply service clones `bborbe/nuke` master, so the version that matters is
+  the remote ref, not the cwd's HEAD. Repo, ref and path are whitespace-escaped
+  on the line (`%20` etc.) so a local repo path with a space round-trips. A
+  credential-bearing repo URL is refused before the card is posted: any URL
+  userinfo except an ssh username-only URL (`ssh://git@host/repo`), a URL with a
+  query string or fragment, and a URL-shaped value that does not parse. So no
+  credential reaches the card payload, the state record or the stop reason; as
+  defence in depth the stop reason and the `ls-remote` error text also have the
+  raw repo replaced by its redacted form. `git ls-remote` runs after `--` and
+  rejects option-like and `<helper>::` repos. Each probe is bounded by a 20 s
+  timeout plus a 2 s WaitDelay, with `GIT_TERMINAL_PROMPT=0` and ssh
+  `BatchMode=yes`.
+- `none` says the cwd is not a git checkout, so no version is bound. Any other
+  git probe error fails the bind (the card is not posted) instead of reading as
+  `none`. The version line is read from the LAST line of the payload only, so
+  command text carrying a `version:` line cannot shadow the binding.
+
+The check runs just before the card is consumed in the helper and just before
+the claim in the executor: the bound version is re-resolved and compared with
+the one on the card. The consumption/claim write (and the helper's store round
+trip) still sit between the check and the command's start, so a change in that
+window is not caught. When it differs — or the current version cannot be
+resolved — nothing runs and the worker gets a distinct result:
+
+```
+VERSION MOVED: <item-id> -- the card is bound to <old>, but the code is now <new>; nothing ran
+VERSION UNRESOLVED: <item-id> -- ...
+```
+
+Both exit 7 (`exitVersionMoved`). The card record gets a `failed` attempt under
+`approve-run:client` from the helper, or under `approve-run:executor` with the
+terminal state `version_moved` from the executor; the reason names the old and
+the new version. On `VERSION MOVED` both clear the record's `item_id` (and its
+`used_at` / `payload`) when the record still cites the stopped card, so the next
+run posts a fresh card bound to the new version; a newer card's citation is
+left untouched. On `VERSION UNRESOLVED` the citation stays in place, because the
+next payload would be identical and re-posting it would be a redundant re-raise
+the store suppresses. A card with no `version:` line (posted before this
+binding existed) binds no version and runs as before.
 
 ## When the cited card is gone
 
@@ -130,6 +192,7 @@ matching delivery outcome on the card's board record (`delivery_status` /
 | `expired` | `expired` | the answer arrived after the card's `expires_at`; nothing ran |
 | `refused` | `failed` | the shared `approveChecks` refused the card (attribution, payload, cwd, secret-print guard); nothing ran |
 | `interrupted` | `failed` | the card was claimed (consumed written) and the process died before the exit record: it is not re-run and the board records `failed`, never `completed`; the reason says whether the evidence log shows the command started (`interrupted after the command started…`) or not (`interrupted before the command started; nothing ran`) |
+| `version_moved` | `failed` | the code version moved after the card was asked (or the current version could not be resolved); nothing ran and the card is not retried |
 
 A losing executor (another path already consumed the card, or a helper still
 holds the helper lock) writes NOTHING to the board, so it can never overwrite a

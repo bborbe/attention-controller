@@ -85,7 +85,7 @@ var _ = Describe("a state record citing a vanished card", func() {
 
 		// Fixture A: the consumed entry ran — refused as already consumed.
 		dirA := GinkgoT().TempDir()
-		payload := renderPayload(cmd, dirA, "")
+		payload := noneBoundPayload(cmd, dirA)
 		Expect(saveState(ctx, dirA, stateKey(cmd, dirA), state{
 			ItemID: "aed1f831ea239560d26cd2e486a6f0b3",
 			Cmd:    cmd,
@@ -164,7 +164,7 @@ var _ = Describe("a state record citing a vanished card", func() {
 			Cmd:     cmd,
 			Cwd:     dir,
 			UsedAt:  "2026-12-04T17:06:03Z",
-			Payload: renderPayload(cmd, dir, ""),
+			Payload: noneBoundPayload(cmd, dir),
 		})).To(Succeed())
 		store := &fakeStore{
 			getFunc: func(context.Context, pkg.ItemID) (*pkg.Item, error) {

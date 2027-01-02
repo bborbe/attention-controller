@@ -53,7 +53,9 @@ var _ = Describe("the store client's request timeout", func() {
 	}
 
 	request := func() pkg.PushRequest {
-		return buildPushRequest("true", "/tmp", "timeout spec", "key", "session-1", realClock{})
+		return buildPushRequest(
+			renderPayload("true", "/tmp", "timeout spec"), "key", "session-1", realClock{},
+		)
 	}
 
 	It("honours a cap longer than the store's response time", func() {
