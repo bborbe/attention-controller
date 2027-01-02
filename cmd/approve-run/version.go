@@ -1,0 +1,377 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os/exec"
+	"regexp"
+	"strings"
+
+	berrors "github.com/bborbe/errors"
+)
+
+// versionKind classifies what an approve-run card's command is bound to.
+type versionKind string
+
+const (
+	// versionKindGit binds the cwd checkout's commit and the state of its
+	// modified tracked files.
+	versionKindGit versionKind = "git"
+	// versionKindRemote binds a caller-named remote repo and ref (and optional
+	// path) to the commit the ref resolved to when the card was posted.
+	versionKindRemote versionKind = "remote"
+	// versionKindNone says the cwd is not a git checkout, so no version is bound.
+	versionKindNone versionKind = "none"
+)
+
+// boundVersion is the code version an approve-run card's command is bound to.
+// It is rendered on the card, kept in the state record, and re-resolved at the
+// moment the command is about to start; a difference stops the run.
+type boundVersion struct {
+	Kind   versionKind
+	Commit string // git: 40-hex cwd checkout commit
+	Dirty  string // git: 16-hex fingerprint of the modified tracked files; "" when clean
+	Repo   string // remote: repo URL, path or owner/name slug
+	Ref    string // remote: branch or tag name
+	Path   string // remote: optional path inside the repo
+	SHA    string // remote: 40-hex commit the ref resolved to at bind time
+}
+
+// versionSpec is what the caller named on the command line. No repo binds the
+// cwd checkout's git version; a repo with a ref binds that remote version.
+type versionSpec struct {
+	Repo string
+	Ref  string
+	Path string
+}
+
+// versionStop is a start stopped because the bound version moved after the card
+// was asked, or because the current version could not be resolved.
+type versionStop struct {
+	Bound   boundVersion
+	Current boundVersion
+	Err     error
+}
+
+// Token is the distinct result word the worker reads for a stopped start.
+func (s *versionStop) Token() string {
+	if s.Err != nil {
+		return "VERSION UNRESOLVED"
+	}
+	return "VERSION MOVED"
+}
+
+// Reason names the old and the new version, or why the current one could not
+// be resolved.
+func (s *versionStop) Reason() string {
+	if s.Err != nil {
+		return "the card is bound to " + s.Bound.String() +
+			", and the current version could not be resolved (" + s.Err.Error() + "); nothing ran"
+	}
+	return "the card is bound to " + s.Bound.String() +
+		", but the code is now " + s.Current.String() + "; nothing ran"
+}
+
+// String renders the bound version the way the card and the refusal name it.
+func (v boundVersion) String() string {
+	switch v.Kind {
+	case versionKindGit:
+		if v.Dirty == "" {
+			return "git " + v.Commit + " clean"
+		}
+		return "git " + v.Commit + " dirty " + v.Dirty
+	case versionKindRemote:
+		text := "remote " + v.Repo + " " + v.Ref + " " + v.SHA
+		if v.Path != "" {
+			text += " " + v.Path
+		}
+		return text
+	default:
+		return "none"
+	}
+}
+
+var (
+	versionLineRe     = regexp.MustCompile(`(?m)^version: (.+)$`)
+	versionGitCleanRe = regexp.MustCompile(`^git ([0-9a-f]{40}) clean$`)
+	versionGitDirtyRe = regexp.MustCompile(`^git ([0-9a-f]{40}) dirty ([0-9a-f]{16})$`)
+	versionRemoteRe   = regexp.MustCompile(`^remote (\S+) (\S+) ([0-9a-f]{40})(?: (.*))?$`)
+	remoteRepoSlugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+)
+
+// renderVersionLine renders the payload line that names the bound version.
+func renderVersionLine(version boundVersion) string {
+	return "version: " + version.String()
+}
+
+// parseBoundVersion reads the bound version line from a card payload. found is
+// false for a card that carries no version line (posted before the binding
+// existed): such a card binds no version and runs as before.
+func parseBoundVersion(payload string) (boundVersion, bool, error) {
+	match := versionLineRe.FindStringSubmatch(payload)
+	if match == nil {
+		return boundVersion{}, false, nil
+	}
+	version, err := parseVersionValue(strings.TrimSpace(match[1]))
+	if err != nil {
+		return boundVersion{}, true, err
+	}
+	return version, true, nil
+}
+
+// parseVersionValue parses the value after `version: ` on the card.
+func parseVersionValue(value string) (boundVersion, error) {
+	if value == "none" {
+		return boundVersion{Kind: versionKindNone}, nil
+	}
+	if match := versionGitCleanRe.FindStringSubmatch(value); match != nil {
+		return boundVersion{Kind: versionKindGit, Commit: match[1]}, nil
+	}
+	if match := versionGitDirtyRe.FindStringSubmatch(value); match != nil {
+		return boundVersion{Kind: versionKindGit, Commit: match[1], Dirty: match[2]}, nil
+	}
+	if match := versionRemoteRe.FindStringSubmatch(value); match != nil {
+		return boundVersion{
+			Kind: versionKindRemote,
+			Repo: match[1],
+			Ref:  match[2],
+			SHA:  match[3],
+			Path: strings.TrimSpace(match[4]),
+		}, nil
+	}
+	return boundVersion{}, berrors.Errorf(
+		context.Background(),
+		"unreadable version line: %q",
+		value,
+	)
+}
+
+// bindVersion resolves the version a command in cwd would use: the cwd
+// checkout by default, or the caller-named remote version.
+func bindVersion(ctx context.Context, cwd string, spec versionSpec) (boundVersion, error) {
+	repo := strings.TrimSpace(spec.Repo)
+	ref := strings.TrimSpace(spec.Ref)
+	if repo != "" || ref != "" {
+		if repo == "" || ref == "" {
+			return boundVersion{}, berrors.Errorf(
+				ctx, "a remote version needs both -version-repo and -version-ref",
+			)
+		}
+		return bindRemoteVersion(ctx, repo, ref, strings.TrimSpace(spec.Path))
+	}
+	return probeCwdVersion(ctx, cwd)
+}
+
+// bindCardPayload binds the version the command is bound to and renders the
+// card payload that names it.
+func bindCardPayload(
+	ctx context.Context,
+	opts options,
+	cmd, cwd string,
+) (boundVersion, string, error) {
+	version, err := bindVersion(ctx, cwd, versionSpec{
+		Repo: opts.VersionRepo,
+		Ref:  opts.VersionRef,
+		Path: opts.VersionPath,
+	})
+	if err != nil {
+		return boundVersion{}, "", err
+	}
+	return version, renderPayloadBound(cmd, cwd, opts.Reason, version), nil
+}
+
+// bindRemoteVersion resolves the caller-named remote ref to its commit now.
+func bindRemoteVersion(ctx context.Context, repo, ref, path string) (boundVersion, error) {
+	normalized := normalizeRemoteRepo(repo)
+	sha, err := resolveRemoteRef(ctx, normalized, ref)
+	if err != nil {
+		return boundVersion{}, err
+	}
+	return boundVersion{
+		Kind: versionKindRemote,
+		Repo: normalized,
+		Ref:  ref,
+		Path: path,
+		SHA:  sha,
+	}, nil
+}
+
+// normalizeRemoteRepo expands the GitHub owner/name shorthand to its clone URL;
+// a URL or local path is kept as given.
+func normalizeRemoteRepo(repo string) string {
+	if remoteRepoSlugRe.MatchString(repo) {
+		return "https://github.com/" + repo + ".git"
+	}
+	return repo
+}
+
+// probeCwdVersion resolves the cwd checkout's commit and the state of its
+// modified tracked files. A cwd outside git binds no version.
+func probeCwdVersion(ctx context.Context, cwd string) (boundVersion, error) {
+	inside, err := gitOutput(ctx, cwd, "rev-parse", "--is-inside-work-tree")
+	if err != nil || strings.TrimSpace(inside) != "true" {
+		return boundVersion{Kind: versionKindNone}, nil
+	}
+	commit, err := gitOutput(ctx, cwd, "rev-parse", "HEAD")
+	if err != nil || strings.TrimSpace(commit) == "" {
+		// A git checkout with no commit has no version to bind.
+		return boundVersion{Kind: versionKindNone}, nil
+	}
+	status, err := gitOutput(ctx, cwd, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return boundVersion{}, berrors.Wrap(ctx, err, "read modified tracked files failed")
+	}
+	dirty := ""
+	if strings.TrimSpace(status) != "" {
+		// The content diff is what makes a later edit to an already-modified
+		// tracked file count as a moved version too; --binary keeps a binary
+		// file's changed content in the hash.
+		diff, diffErr := gitOutput(ctx, cwd, "diff", "HEAD", "--binary")
+		if diffErr != nil {
+			return boundVersion{}, berrors.Wrap(
+				ctx, diffErr, "read modified tracked file state failed",
+			)
+		}
+		dirty = versionFingerprint(status + "\x00" + diff)
+	}
+	return boundVersion{
+		Kind:   versionKindGit,
+		Commit: strings.TrimSpace(commit),
+		Dirty:  dirty,
+	}, nil
+}
+
+// versionFingerprint is the 16-hex state fingerprint of the modified tracked
+// files.
+func versionFingerprint(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// remoteRefPatterns lists the ls-remote patterns that match ref: a branch or
+// tag name (origin/<name> is accepted for the remote-tracking spelling), or a
+// full ref as given.
+func remoteRefPatterns(ref string) []string {
+	if strings.HasPrefix(ref, "refs/") {
+		return []string{ref}
+	}
+	base := strings.TrimPrefix(ref, "origin/")
+	return []string{"refs/heads/" + base, "refs/tags/" + base}
+}
+
+// resolveRemoteRef asks the remote repo what commit ref currently points to.
+func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
+	args := append([]string{"ls-remote", repo}, remoteRefPatterns(ref)...)
+	out, err := gitOutput(ctx, "", args...)
+	if err != nil {
+		return "", berrors.Wrapf(ctx, err, "resolve remote version %s %s failed", repo, ref)
+	}
+	refs := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			refs[fields[1]] = fields[0]
+		}
+	}
+	base := strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/tags/")
+	base = strings.TrimPrefix(base, "origin/")
+	for _, candidate := range []string{
+		"refs/heads/" + base,
+		"refs/tags/" + base + "^{}",
+		"refs/tags/" + base,
+	} {
+		if sha, ok := refs[candidate]; ok {
+			return sha, nil
+		}
+	}
+	if sha, ok := refs[ref]; ok {
+		return sha, nil
+	}
+	return "", berrors.Errorf(ctx, "remote version %s %s not found", repo, ref)
+}
+
+// gitOutput runs git with args (in dir via -C when dir is set) and returns its
+// stdout without the trailing newline.
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	full := args
+	if dir != "" {
+		full = append([]string{"-C", dir}, args...)
+	}
+	// #nosec G204 -- git is the version probe; its arguments are fixed flags or
+	// the caller-named version repo and ref.
+	cmd := exec.CommandContext(ctx, "git", full...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", berrors.Wrapf(
+			ctx,
+			err,
+			"git %s failed: %s",
+			strings.Join(full, " "),
+			strings.TrimSpace(stderr.String()),
+		)
+	}
+	return strings.TrimRight(stdout.String(), "\n"), nil
+}
+
+// boundVersionStop checks the card's bound version against the code the command
+// would use now. It returns nil when the version is unchanged or the card binds
+// none; a non-nil stop means nothing may run.
+func boundVersionStop(ctx context.Context, cwd string, parsed parsedPayload) *versionStop {
+	if !parsed.HasVersion || parsed.Version.Kind == "" || parsed.Version.Kind == versionKindNone {
+		return nil
+	}
+	current, err := currentVersion(ctx, cwd, parsed.Version)
+	if err != nil {
+		return &versionStop{Bound: parsed.Version, Err: err}
+	}
+	if !sameVersion(parsed.Version, current) {
+		return &versionStop{Bound: parsed.Version, Current: current}
+	}
+	return nil
+}
+
+// currentVersion re-resolves the version the command would use now, from the
+// same source the bound version came from.
+func currentVersion(ctx context.Context, cwd string, bound boundVersion) (boundVersion, error) {
+	switch bound.Kind {
+	case versionKindGit:
+		return probeCwdVersion(ctx, cwd)
+	case versionKindRemote:
+		sha, err := resolveRemoteRef(ctx, bound.Repo, bound.Ref)
+		if err != nil {
+			return boundVersion{}, err
+		}
+		return boundVersion{
+			Kind: versionKindRemote,
+			Repo: bound.Repo,
+			Ref:  bound.Ref,
+			Path: bound.Path,
+			SHA:  sha,
+		}, nil
+	}
+	return bound, nil
+}
+
+// sameVersion reports whether two bound versions are the same version. For a
+// git checkout that is the commit AND the modified-tracked-files state, so a
+// later change to a modified tracked file counts as a moved version too.
+func sameVersion(a, b boundVersion) bool {
+	if a.Kind != b.Kind {
+		return false
+	}
+	switch a.Kind {
+	case versionKindGit:
+		return a.Commit == b.Commit && a.Dirty == b.Dirty
+	case versionKindRemote:
+		return a.Repo == b.Repo && a.Ref == b.Ref && a.SHA == b.SHA
+	}
+	return true
+}

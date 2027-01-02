@@ -42,6 +42,10 @@ const (
 	// exit record. It is not re-run and the board records `failed`, never
 	// `completed`.
 	execStateInterrupted execState = "interrupted"
+	// execStateVersionMoved is a terminal state: the code version moved after
+	// the card was asked (or the current version could not be resolved), so
+	// nothing ran and the card is not retried.
+	execStateVersionMoved execState = "version_moved"
 )
 
 // runExecutor is the resident executor: every interval it scans the store for
@@ -623,6 +627,14 @@ func executorExecute(
 	if !ok {
 		executorSetState(ctx, opts, item, itemID, key, execStateRefused,
 			pkg.FailedOutcome, "approve-run checks refused the card; nothing ran")
+		return
+	}
+	// ⚠️ Check the bound version directly before the claim: a moved version must
+	// leave the card unconsumed and nothing run, and the card record must say
+	// why it stopped.
+	if stop := boundVersionStop(ctx, parsed.Cwd, parsed); stop != nil {
+		executorSetState(ctx, opts, item, itemID, key, execStateVersionMoved,
+			pkg.FailedOutcome, stop.Reason())
 		return
 	}
 	// Take the card's run lock before claiming: a second executor pass that sees

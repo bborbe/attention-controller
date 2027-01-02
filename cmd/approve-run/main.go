@@ -48,12 +48,14 @@
 //	DECLINED: <item_id>    the operator said no; nothing ran
 //	DECLINED (manager):    a manager tier said no; nothing ran, no operator cooldown
 //	HIDDEN: <item_id>      the operator filed it elsewhere; nothing ran
+//	VERSION MOVED: ...     the code moved after the card was asked; nothing ran
+//	VERSION UNRESOLVED:    the current version could not be resolved; nothing ran
 //	FAILED: <reason>       store unreachable, or the card is unreadable
 //	REFUSED: <reason>      bad arguments, or the card and the request disagree
 //
 // Exit codes: 0 approved and the command succeeded, the command's own rc when it
 // failed, 4 pending, 3 declined, 6 manager-declined, 5 hidden, 1 store failure,
-// 2 refused.
+// 2 refused, 7 version moved (nothing ran).
 package main
 
 import (
@@ -172,6 +174,11 @@ const (
 	// exitDeclined so the caller can re-post to the operator without the
 	// operator's decline cooldown suppressing it (SC4's decline split).
 	exitManagerDeclined = 6
+	// exitVersionMoved is a start stopped because the code version moved after
+	// the card was asked (or the current version could not be resolved).
+	// Distinct from exitRefused so the worker can tell an expired approval from
+	// a malformed card, and knows to ask again for the new version.
+	exitVersionMoved = 7
 )
 
 var (
@@ -201,10 +208,14 @@ func (realClock) Now() time.Time { return time.Now() }
 // Timer returns a one-shot process timer's channel.
 func (realClock) Timer(d time.Duration) <-chan time.Time { return time.NewTimer(d).C }
 
-// parsedPayload is the command and cwd as they appear on the card.
+// parsedPayload is the command and cwd as they appear on the card, plus the
+// version the card binds when it carries a version line.
 type parsedPayload struct {
-	Cmd string
-	Cwd string
+	Cmd        string
+	Cwd        string
+	Version    boundVersion
+	HasVersion bool
+	VersionErr error
 }
 
 // storeClient is the client's view of the attention store. A spec injects a
@@ -288,6 +299,9 @@ type options struct {
 	ExpectOption string
 	SessionID    string
 	StateDir     string
+	VersionRepo  string
+	VersionRef   string
+	VersionPath  string
 	Stdout       io.Writer
 	Stderr       io.Writer
 	Store        storeClient
@@ -311,6 +325,12 @@ type state struct {
 	UsedAt     string           `json:"used_at,omitempty"`
 	DeclinedAt string           `json:"declined_at,omitempty"`
 	Consumed   []consumedRecord `json:"consumed,omitempty"`
+	// BoundVersion is the version string the current card is bound to, as it is
+	// rendered on the card.
+	BoundVersion string `json:"bound_version,omitempty"`
+	// VersionStopped is set when a start was stopped because the bound version
+	// moved after the card was asked; it names the old and the new version.
+	VersionStopped string `json:"version_stopped,omitempty"`
 	// HelperPID is the helper process currently waiting on this key's card; the
 	// executor leaves the card to the helper while the process is alive.
 	HelperPID int `json:"helper_pid,omitempty"`
@@ -585,6 +605,13 @@ func renderPayload(cmd, cwd, reason string) string {
 	return head + "```\n" + cmd + "\n```\n\ncwd: `" + cwd + "`"
 }
 
+// renderPayloadBound builds the card payload with the bound version named on
+// its own line under the cwd line, so the operator sees the code the answer
+// covers and the record carries it back to the run.
+func renderPayloadBound(cmd, cwd, reason string, version boundVersion) string {
+	return renderPayload(cmd, cwd, reason) + "\n" + renderVersionLine(version)
+}
+
 // parsePayload returns the command and cwd as they appear on the card.
 //
 // ⚠️ The parse itself lives in `pkg.ParseApprovePayload`, and the STORE calls
@@ -597,11 +624,18 @@ func parsePayload(payload string) (parsedPayload, bool) {
 	if !ok {
 		return parsedPayload{}, false
 	}
-	return parsedPayload{Cmd: cmd, Cwd: cwd}, true
+	version, found, versionErr := parseBoundVersion(payload)
+	return parsedPayload{
+		Cmd:        cmd,
+		Cwd:        cwd,
+		Version:    version,
+		HasVersion: found,
+		VersionErr: versionErr,
+	}, true
 }
 
 // buildPushRequest constructs the card declaration from the store's real types.
-func buildPushRequest(cmd, cwd, reason, key, producerID string, clock Clock) pkg.PushRequest {
+func buildPushRequest(payload, key, producerID string, clock Clock) pkg.PushRequest {
 	expires := libtime.DateTime(clock.Now().Add(cardTTL))
 	return pkg.PushRequest{
 		ProducerID:      pkg.ProducerID(producerID),
@@ -610,7 +644,7 @@ func buildPushRequest(cmd, cwd, reason, key, producerID string, clock Clock) pkg
 		DedupKey:        pkg.DedupKey(pkg.CommandApprovalDedupPrefix + key),
 		InterruptClass:  pkg.InterruptClass("approve"),
 		Risk:            pkg.ElevatedRisk,
-		Payload:         pkg.Payload(renderPayload(cmd, cwd, reason)),
+		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
 		Options: pkg.AnswerOptions{
 			{Label: approveLabel, Recommended: true},
@@ -940,6 +974,17 @@ func approveChecks(
 		)
 		return parsedPayload{}, exitRefused, false
 	}
+	if parsed.VersionErr != nil {
+		// ⚠️ Fail closed: a card whose version line is unreadable cannot be
+		// checked against the code, so the version it claims is unknown.
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: card %s carries an unreadable version line (%v); nothing ran\n",
+			itemID,
+			parsed.VersionErr,
+		)
+		return parsedPayload{}, exitRefused, false
+	}
 	if expectSet && parsed.Cmd != expect {
 		fmt.Fprintln(
 			opts.Stdout,
@@ -1006,6 +1051,12 @@ func handleApproved(
 		)
 		return exitRefused
 	}
+	// ⚠️ The bound version is checked directly before the start, after the
+	// card is validated and before the card is consumed or marked used: a moved
+	// version must leave nothing consumed and nothing run.
+	if stop := boundVersionStop(ctx, parsed.Cwd, parsed); stop != nil {
+		return stopVersionRun(ctx, opts, item, itemID, parsed, stop, sessionID)
+	}
 	// ⚠️ Record the answer as CONSUMED on the board BEFORE the local consumed
 	// proof (onApprove → markUsed) is written: a failed or superseded receipt
 	// must leave the card unconsumed, or the local consumed proof would block
@@ -1060,6 +1111,26 @@ var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
 // the card was reopened, and any other error means the consumption was not
 // confirmed. Running without that confirmation risks the double-run this record
 // prevents.
+func recordConsumed(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID string,
+	sessionID string,
+) error {
+	return recordApprovalAttempt(
+		ctx,
+		opts,
+		item,
+		itemID,
+		pkg.DeliveredOutcome,
+		"approved on the board; the command was handed to the executing session",
+		sessionID,
+	)
+}
+
+// recordApprovalAttempt writes this client's attempt for the card under the
+// helper carrier, bound to the answer the attempt belongs to.
 //
 // ⚠️ The record's target is the ASKER (`item.ProducerID`), and the session
 // running this helper goes in `executedBy`. This helper used to name itself as
@@ -1069,11 +1140,13 @@ var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
 // cards misrouted, every one this carrier. `buildPushRequest` sets ProducerID and
 // `LivenessRef: owner:<ProducerID>` to the same session, so the producer IS the
 // session that asked.
-func recordConsumed(
+func recordApprovalAttempt(
 	ctx context.Context,
 	opts options,
 	item *pkg.Item,
 	itemID string,
+	outcome pkg.DeliveryOutcome,
+	reason string,
 	sessionID string,
 ) error {
 	executedBy := strings.TrimSpace(sessionID)
@@ -1096,12 +1169,46 @@ func recordConsumed(
 		ctx,
 		pkg.ItemID(itemID),
 		consumedCarrier,
-		pkg.DeliveredOutcome,
-		"approved on the board; the command was handed to the executing session",
+		outcome,
+		reason,
 		target,
 		executedBy,
 		expected,
 	)
+}
+
+// stopVersionRun reports a start the bound version stopped: a distinct token and
+// exit code, the reason on the card record, and the citation cleared so the next
+// run asks again for the new version.
+func stopVersionRun(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID string,
+	parsed parsedPayload,
+	stop *versionStop,
+	sessionID string,
+) int {
+	reason := stop.Reason()
+	fmt.Fprintf(opts.Stdout, "%s: %s -- %s\n", stop.Token(), itemID, reason)
+	// The card record says why it stopped, so the operator sees it on the board.
+	if err := recordApprovalAttempt(
+		ctx, opts, item, itemID, pkg.FailedOutcome, reason, sessionID,
+	); err != nil {
+		fmt.Fprintf(opts.Stderr, "WARNING: record version stop for %s failed: %v\n", itemID, err)
+	}
+	// Clear the citation so the next invocation posts a fresh card bound to the
+	// version the code has now; the old card stays as the record of the stop.
+	key := stateKey(parsed.Cmd, parsed.Cwd)
+	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		record.VersionStopped = reason
+		record.ItemID = ""
+		record.UsedAt = ""
+		record.Payload = ""
+	}); err != nil {
+		fmt.Fprintf(opts.Stderr, "WARNING: record version stop for %s failed: %v\n", key, err)
+	}
+	return exitVersionMoved
 }
 
 // isDir reports whether path is an existing directory.
@@ -1125,6 +1232,14 @@ func clamp(value, low, high time.Duration) time.Duration {
 func run(ctx context.Context, opts options) int {
 	if opts.ExpectOption != "" && opts.Resume == "" {
 		fmt.Fprintln(opts.Stdout, "REFUSED: -expect-option requires -resume")
+		return exitRefused
+	}
+	if (strings.TrimSpace(opts.VersionRepo) == "") != (strings.TrimSpace(opts.VersionRef) == "") {
+		fmt.Fprintln(opts.Stdout, "REFUSED: -version-repo and -version-ref must be given together")
+		return exitRefused
+	}
+	if strings.TrimSpace(opts.VersionPath) != "" && strings.TrimSpace(opts.VersionRepo) == "" {
+		fmt.Fprintln(opts.Stdout, "REFUSED: -version-path needs -version-repo and -version-ref")
 		return exitRefused
 	}
 	wait := clamp(opts.Wait, 0, maxWait)
@@ -1198,18 +1313,30 @@ func runCommand(
 		return exitRefused
 	}
 
+	// ⚠️ Bind the version before posting: the card must name the version the
+	// answer covers, and a version that cannot be bound must not reach the
+	// operator as an unbound card.
+	version, payload, bindErr := bindCardPayload(ctx, opts, cmd, cwd)
+	if bindErr != nil {
+		fmt.Fprintf(opts.Stdout, "FAILED: could not bind the version (%v); nothing ran\n", bindErr)
+		return exitStoreFailure
+	}
 	// ⚠️ Record the waiting helper BEFORE posting the card: an operator answer can
 	// land the instant the store accepts the post, and a helper_pid written after
 	// Post leaves a window where the executor sees the answered card and runs it
 	// while this helper also does. Fails closed: a helper that cannot take the
 	// lock refuses to post rather than run unguarded.
 	if err := markHelperWaiting(ctx, opts, key, ""); err != nil {
-		fmt.Fprintf(opts.Stdout, "REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n", err)
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n",
+			err,
+		)
 		return exitRefused
 	}
 	item, err := opts.Store.Post(
 		ctx,
-		buildPushRequest(cmd, cwd, opts.Reason, key, producerID, opts.Clock),
+		buildPushRequest(payload, key, producerID, opts.Clock),
 	)
 	if err != nil {
 		markHelperDone(ctx, opts, key, "", false)
@@ -1222,7 +1349,6 @@ func runCommand(
 		fmt.Fprintf(opts.Stdout, "FAILED: store returned no item id: %+v; nothing ran\n", item)
 		return exitStoreFailure
 	}
-	payload := renderPayload(cmd, cwd, opts.Reason)
 	// ⚠️ Load-modify-save, not a fresh struct: the consumed list must survive a
 	// new post, or a re-run of an earlier payload would post a redundant twin.
 	err = updateState(ctx, opts.StateDir, key, func(next *state) {
@@ -1230,6 +1356,8 @@ func runCommand(
 		next.Cmd = cmd
 		next.Cwd = cwd
 		next.Payload = payload
+		next.BoundVersion = version.String()
+		next.VersionStopped = ""
 		next.UsedAt = ""
 		next.DeclinedAt = ""
 	})
@@ -1723,6 +1851,21 @@ func main() {
 		false,
 		"run as the resident executor: scan the store for approve-run cards answered after the helper's wait elapsed and run them",
 	)
+	versionRepo := flags.String(
+		"version-repo",
+		"",
+		"bind a remote version instead of the cwd checkout: the repo URL, path or owner/name (e.g. bborbe/nuke)",
+	)
+	versionRef := flags.String(
+		"version-ref",
+		"",
+		"the remote branch or tag the command's code comes from (-version-repo only)",
+	)
+	versionPath := flags.String(
+		"version-path",
+		"",
+		"optional path inside the remote repo the command uses (-version-repo only)",
+	)
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(exitRefused)
 	}
@@ -1740,6 +1883,9 @@ func main() {
 		ExpectOption: *expect,
 		SessionID:    strings.TrimSpace(os.Getenv("CLAUDE_CODE_SESSION_ID")),
 		StateDir:     stateDir(),
+		VersionRepo:  *versionRepo,
+		VersionRef:   *versionRef,
+		VersionPath:  *versionPath,
 		Stdout:       os.Stdout,
 		Stderr:       os.Stderr,
 		Store: newHTTPStoreClient(
