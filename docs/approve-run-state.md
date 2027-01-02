@@ -117,11 +117,13 @@ VERSION UNRESOLVED: <item-id> -- ...
 Both exit 7 (`exitVersionMoved`). The card record gets a `failed` attempt under
 `approve-run:client` from the helper, or under `approve-run:executor` with the
 terminal state `version_moved` from the executor; the reason names the old and
-the new version. Both clear the record's `item_id` (and its `used_at` /
-`payload`) when the record still cites the stopped card, so the next run posts
-a fresh card bound to the new version instead of resuming the stopped card; a
-newer card's citation is left untouched. A card with no `version:` line (posted
-before this binding existed) binds no version and runs as before.
+the new version. On `VERSION MOVED` both clear the record's `item_id` (and its
+`used_at` / `payload`) when the record still cites the stopped card, so the next
+run posts a fresh card bound to the new version; a newer card's citation is
+left untouched. On `VERSION UNRESOLVED` the citation stays in place, because the
+next payload would be identical and re-posting it would be a redundant re-raise
+the store suppresses. A card with no `version:` line (posted before this
+binding existed) binds no version and runs as before.
 
 ## When the cited card is gone
 

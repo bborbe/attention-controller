@@ -635,9 +635,12 @@ func executorExecute(
 	if stop := boundVersionStop(ctx, parsed.Cwd, parsed); stop != nil {
 		executorSetState(ctx, opts, item, itemID, key, execStateVersionMoved,
 			pkg.FailedOutcome, stop.Reason())
-		// Clear the citation so the helper's next run posts a fresh card bound
-		// to the new version instead of resuming the stopped card.
-		clearVersionCitation(ctx, opts, key, itemID, stop.Reason())
+		// Clear the citation only when the version MOVED (the next payload binds
+		// the new version); an unresolved version leaves the payload identical,
+		// so the citation stays rather than re-posting a redundant re-raise.
+		if stop.Err == nil {
+			clearVersionCitation(ctx, opts, key, itemID, stop.Reason())
+		}
 		return
 	}
 	// Take the card's run lock before claiming: a second executor pass that sees

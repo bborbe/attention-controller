@@ -676,6 +676,10 @@ var _ = Describe("version binding in the helper", func() {
 		out := stdoutOf(opts)
 		Expect(out).To(ContainSubstring("VERSION UNRESOLVED: " + testItemID))
 		Expect(out).To(ContainSubstring(strings.Repeat("a", 40)))
+		// the payload is unchanged on an unresolved version, so the citation stays
+		// (re-posting an identical payload would be a redundant re-raise)
+		record := loadState(dir, stateKey(cmd, dir))
+		Expect(record.ItemID).To(Equal(testItemID))
 	})
 
 	It("stops a -resume of a cited card whose checkout moved", func() {
@@ -828,6 +832,37 @@ var _ = Describe("version binding in the executor", func() {
 		record := loadState(dir, key)
 		Expect(record.ItemID).To(Equal(newerID), "the newer card's citation must survive")
 		Expect(record.VersionStopped).NotTo(BeEmpty())
+	})
+
+	It("keeps the citation when the executor stops an unresolved remote version", func() {
+		bound := boundVersion{
+			Kind: versionKindRemote,
+			Repo: "/nonexistent-version-repo-xyz",
+			Ref:  "master",
+			SHA:  strings.Repeat("a", 40),
+		}
+		card := executorCard("echo hi", dir, bound)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return card, nil }
+		opts := newOptions()
+		key := stateKey("echo hi", dir)
+		Expect(saveState(ctx, dir, key, state{
+			ItemID: testItemID,
+			Cmd:    "echo hi",
+			Cwd:    dir,
+		})).To(Succeed())
+
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+
+		Expect(run_.calls).To(BeEmpty())
+		last := store.attempts[len(store.attempts)-1]
+		Expect(last.Reason).To(ContainSubstring("could not be resolved"))
+		record := loadState(dir, key)
+		Expect(record.ItemID).To(Equal(testItemID), "the citation stays on an unresolved version")
 	})
 
 	It("stops the executor's run when a tracked file changed after the card was asked", func() {

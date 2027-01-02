@@ -183,10 +183,11 @@ func parseVersionValue(value string) (boundVersion, error) {
 			Path: unescapeVersionField(match[4]),
 		}, nil
 	}
+	// ⚠️ Do not echo the raw line: it can carry a credential-bearing repo URL,
+	// and this error reaches stdout.
 	return boundVersion{}, berrors.Errorf(
 		context.Background(),
-		"unreadable version line: %q",
-		value,
+		"unreadable version line: not a git, none or remote version",
 	)
 }
 

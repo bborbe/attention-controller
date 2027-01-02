@@ -1197,9 +1197,13 @@ func stopVersionRun(
 	); err != nil {
 		fmt.Fprintf(opts.Stderr, "WARNING: record version stop for %s failed: %v\n", itemID, err)
 	}
-	// Clear the citation so the next invocation posts a fresh card bound to the
-	// version the code has now; the old card stays as the record of the stop.
-	clearVersionCitation(ctx, opts, stateKey(parsed.Cmd, parsed.Cwd), itemID, reason)
+	// A MOVED version changes the next payload (it binds the new version), so
+	// the citation is cleared and the next run posts a fresh card; an
+	// UNRESOLVED version leaves the payload identical, so the citation stays —
+	// re-posting it would be a redundant re-raise the store suppresses.
+	if stop.Err == nil {
+		clearVersionCitation(ctx, opts, stateKey(parsed.Cmd, parsed.Cwd), itemID, reason)
+	}
 	return exitVersionMoved
 }
 
