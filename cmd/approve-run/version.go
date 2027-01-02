@@ -75,14 +75,23 @@ func (s *versionStop) Token() string {
 }
 
 // Reason names the old and the new version, or why the current one could not
-// be resolved.
+// be resolved. A remote repo is redacted, so a credential in a crafted card's
+// version line never reaches the stop reason, the board record or the state.
 func (s *versionStop) Reason() string {
 	if s.Err != nil {
-		return "the card is bound to " + s.Bound.String() +
+		return "the card is bound to " + s.Bound.redacted().String() +
 			", and the current version could not be resolved (" + s.Err.Error() + "); nothing ran"
 	}
-	return "the card is bound to " + s.Bound.String() +
-		", but the code is now " + s.Current.String() + "; nothing ran"
+	return "the card is bound to " + s.Bound.redacted().String() +
+		", but the code is now " + s.Current.redacted().String() + "; nothing ran"
+}
+
+// redacted returns the version with a remote repo's credentials dropped.
+func (v boundVersion) redacted() boundVersion {
+	if v.Kind == versionKindRemote {
+		v.Repo = redactRepo(v.Repo)
+	}
+	return v
 }
 
 // String renders the bound version the way the card and the refusal name it.
@@ -324,18 +333,40 @@ func redactRepo(repo string) string {
 	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
 		return repo
 	}
-	return parsed.Scheme + "://" + parsed.Host + parsed.Path + " (credentials redacted)"
+	return parsed.Scheme + "://" + parsed.Host + parsed.Path + "[credentials-redacted]"
+}
+
+// isTransportHelperRepo reports whether repo is a git transport-helper spec
+// `<name>::<address>` (ext:: and friends). A URL whose address merely contains
+// `::` (an IPv6 host) is not a helper: its `::` sits after a `://` prefix.
+func isTransportHelperRepo(repo string) bool {
+	idx := strings.Index(repo, "::")
+	if idx <= 0 {
+		return false
+	}
+	prefix := repo[:idx]
+	if strings.Contains(prefix, "://") {
+		return false
+	}
+	for _, char := range prefix {
+		isName := (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '+' || char == '.' || char == '-'
+		if !isName {
+			return false
+		}
+	}
+	return true
 }
 
 // validateRemoteRepo refuses a repo value git would parse as an option, hand to
 // a transport helper, or that carries credentials: a leading `-` (option
-// injection such as --upload-pack), any `<helper>::` transport spec (ext:: and
+// injection such as --upload-pack), a `<helper>::` transport spec (ext:: and
 // friends), and a URL with userinfo (a credential-bearing URL).
 func validateRemoteRepo(ctx context.Context, repo string) error {
 	if repo == "" || strings.HasPrefix(repo, "-") {
 		return berrors.Errorf(ctx, "invalid version repo %q", redactRepo(repo))
 	}
-	if strings.Contains(repo, "::") && !strings.Contains(repo, "://") {
+	if isTransportHelperRepo(repo) {
 		return berrors.Errorf(
 			ctx, "invalid version repo %q: transport helper not allowed", redactRepo(repo),
 		)

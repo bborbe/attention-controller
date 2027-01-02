@@ -96,10 +96,12 @@ version: none
   `none`. The version line is read from the LAST line of the payload only, so
   command text carrying a `version:` line cannot shadow the binding.
 
-The check runs directly before the start, in the helper and in the resident
-executor alike: the bound version is re-resolved and compared with the one on
-the card. When it differs — or the current version cannot be resolved — nothing
-runs and the worker gets a distinct result:
+The check runs just before the card is consumed in the helper and just before
+the claim in the executor: the bound version is re-resolved and compared with
+the one on the card. The consumption/claim write (and the helper's store round
+trip) still sit between the check and the command's start — the residual window
+the task's Limit names. When it differs — or the current version cannot be
+resolved — nothing runs and the worker gets a distinct result:
 
 ```
 VERSION MOVED: <item-id> -- the card is bound to <old>, but the code is now <new>; nothing ran

@@ -1406,16 +1406,18 @@ func refuseConsumedReRun(
 	record state,
 ) (int, bool) {
 	// The fingerprint is the BOUND payload the card carries (the version line
-	// included), the same string markUsed records — a fingerprint of the unbound
-	// renderPayload would never match a consumed entry.
-	fingerprint := payloadFingerprint(payload)
+	// included), the same string markUsed records. A record written before the
+	// version binding stored the UNBOUND renderPayload fingerprint, so both
+	// fingerprints match: the guard must still refuse a command consumed before
+	// the upgrade.
+	fingerprints := consumedFingerprints(cmd, cwd, opts.Reason, payload)
 
 	// ⚠️ The consumed list is checked FIRST, not only the card the record
 	// currently cites: once a changed-reason invocation posts and runs a second
 	// card, the record cites THAT card, and a re-run of the earlier payload would
 	// otherwise post a twin the store still closes as redundant_reraise.
 	for _, done := range record.Consumed {
-		if done.Payload == fingerprint {
+		if matchesAnyFingerprint(fingerprints, done.Payload) {
 			return refuseAlreadyConsumed(opts, done.ItemID, done.UsedAt), true
 		}
 	}
@@ -1427,7 +1429,7 @@ func refuseConsumedReRun(
 	// rewritten, so a key whose record was cleared still refuses, and says which
 	// of the two states it is in, instead of silently treating the run as new.
 	key := stateKey(cmd, cwd)
-	if done, ok := findConsumedEvidence(opts.StateDir, key, fingerprint); ok {
+	if done, ok := findConsumedEvidenceAny(opts.StateDir, key, fingerprints); ok {
 		if record.UsedAt == "" && record.ItemID == "" {
 			return refuseClearedRecord(
 				opts,
@@ -1448,7 +1450,8 @@ func refuseConsumedReRun(
 		// ⚠️ A record whose used_at is set shows this key already ran, and the
 		// card that proved it is gone. Refuse unless the record's stored payload
 		// names a different ask — a changed --reason is a new ask and may post.
-		if record.Payload != "" && payloadFingerprint(record.Payload) != fingerprint {
+		if record.Payload != "" &&
+			!matchesAnyFingerprint(fingerprints, payloadFingerprint(record.Payload)) {
 			return 0, false
 		}
 		return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
@@ -1461,10 +1464,45 @@ func refuseConsumedReRun(
 		)
 		return exitStoreFailure, true
 	}
-	if payloadFingerprint(string(cited.Payload)) != fingerprint {
+	if !matchesAnyFingerprint(fingerprints, payloadFingerprint(string(cited.Payload))) {
 		return 0, false
 	}
 	return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
+}
+
+// consumedFingerprints returns the bound payload's fingerprint and, when it
+// differs, the legacy unbound renderPayload fingerprint, so a record written
+// before the version binding still matches.
+func consumedFingerprints(cmd, cwd, reason, payload string) []string {
+	fingerprints := []string{payloadFingerprint(payload)}
+	if legacy := renderPayload(cmd, cwd, reason); legacy != payload {
+		fingerprints = append(fingerprints, payloadFingerprint(legacy))
+	}
+	return fingerprints
+}
+
+// matchesAnyFingerprint reports whether candidate equals any of fingerprints.
+func matchesAnyFingerprint(fingerprints []string, candidate string) bool {
+	for _, fingerprint := range fingerprints {
+		if candidate == fingerprint {
+			return true
+		}
+	}
+	return false
+}
+
+// findConsumedEvidenceAny looks for any of fingerprints in the key's evidence
+// log.
+func findConsumedEvidenceAny(
+	dir, key string,
+	fingerprints []string,
+) (consumedRecord, bool) {
+	for _, fingerprint := range fingerprints {
+		if done, ok := findConsumedEvidence(dir, key, fingerprint); ok {
+			return done, true
+		}
+	}
+	return consumedRecord{}, false
 }
 
 // resumeCitedCard resumes the card a key's state record cites, after confirming

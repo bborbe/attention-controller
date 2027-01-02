@@ -216,6 +216,35 @@ var _ = Describe("the bound version", func() {
 		Expect(err).To(HaveOccurred())
 		_, err = bindVersion(ctx, "/tmp", versionSpec{Repo: "foo::bar", Ref: "master"})
 		Expect(err).To(HaveOccurred())
+		// a helper address containing :// is still a helper, not a URL
+		_, err = bindVersion(ctx, "/tmp", versionSpec{
+			Repo: "ext::sh -c \"x://y\"",
+			Ref:  "master",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(isTransportHelperRepo("ext::sh -c \"x://y\"")).To(BeTrue())
+		// an IPv6 URL contains :: but is not a transport helper
+		Expect(isTransportHelperRepo("https://[::1]/repo")).To(BeFalse())
+	})
+
+	It("redacts a credential-bearing repo in a stop reason", func() {
+		secret := "ghs_supersecrettoken"
+		stop := &versionStop{
+			Bound: boundVersion{
+				Kind: versionKindRemote,
+				Repo: "https://x-access-token:" + secret + "@github.com/bborbe/nuke.git",
+				Ref:  "master",
+				SHA:  strings.Repeat("a", 40),
+			},
+			Current: boundVersion{
+				Kind: versionKindRemote,
+				Repo: "https://x-access-token:" + secret + "@github.com/bborbe/nuke.git",
+				Ref:  "master",
+				SHA:  strings.Repeat("b", 40),
+			},
+		}
+		Expect(stop.Reason()).NotTo(ContainSubstring(secret))
+		Expect(stop.Reason()).To(ContainSubstring("[credentials-redacted]"))
 	})
 
 	It("refuses a credential-bearing repo URL and redacts it from the error", func() {
@@ -228,7 +257,7 @@ var _ = Describe("the bound version", func() {
 		Expect(err.Error()).NotTo(ContainSubstring(secret))
 		Expect(err.Error()).To(ContainSubstring("credential-bearing"))
 		Expect(redactRepo("https://user:pass@github.com/bborbe/nuke.git")).To(
-			Equal("https://github.com/bborbe/nuke.git (credentials redacted)"),
+			Equal("https://github.com/bborbe/nuke.git[credentials-redacted]"),
 		)
 	})
 
@@ -410,6 +439,33 @@ var _ = Describe("version binding in the helper", func() {
 
 		Expect(code).To(Equal(exitOK))
 		Expect(run_.calls).To(Equal([]string{cmd}))
+	})
+
+	It("refuses a re-run whose consumed record carries the legacy unbound fingerprint", func() {
+		repo, _ := newVersionGitRepo()
+		cmd := "echo hi"
+		key := stateKey(cmd, repo)
+		legacy := renderPayload(cmd, repo, "")
+		Expect(saveState(ctx, dir, key, state{
+			ItemID: "aed1f831ea239560d26cd2e486a6f0b3",
+			Cmd:    cmd,
+			Cwd:    repo,
+			Consumed: []consumedRecord{
+				{
+					Payload: payloadFingerprint(legacy),
+					ItemID:  "aed1f831ea239560d26cd2e486a6f0b3",
+					UsedAt:  "2026-12-06T18:09:43Z",
+				},
+			},
+		})).To(Succeed())
+
+		opts := newOptions(cmd, repo)
+		code := run(ctx, opts)
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(store.posts).To(BeEmpty())
+		Expect(run_.calls).To(BeEmpty())
+		Expect(stdoutOf(opts)).To(ContainSubstring("was already consumed"))
 	})
 
 	It("refuses a re-run of a consumed command using the bound payload fingerprint", func() {
