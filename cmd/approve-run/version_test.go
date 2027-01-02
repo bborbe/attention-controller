@@ -187,6 +187,9 @@ var _ = Describe("the bound version", func() {
 
 	It("expands the owner/name repo shorthand to its clone URL", func() {
 		Expect(normalizeRemoteRepo("bborbe/nuke")).To(Equal("https://github.com/bborbe/nuke.git"))
+		Expect(normalizeRemoteRepo("bborbe/nuke.git")).To(
+			Equal("https://github.com/bborbe/nuke.git"),
+		)
 		Expect(
 			normalizeRemoteRepo("git@github.com:bborbe/nuke.git"),
 		).To(Equal("git@github.com:bborbe/nuke.git"))
@@ -261,6 +264,15 @@ var _ = Describe("the bound version", func() {
 		)
 	})
 
+	It("stops a git probe on a cancelled context", func() {
+		cancelCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		start := time.Now()
+		_, err := gitOutput(cancelCtx, "/tmp", "rev-parse", "HEAD")
+		Expect(err).To(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically("<", 3*time.Second))
+	})
+
 	It("bounds a hung git probe and a child that holds the output pipe", func() {
 		fakeDir := GinkgoT().TempDir()
 		script := "#!/bin/sh\nsleep 10 &\nsleep 10\n"
@@ -278,7 +290,7 @@ var _ = Describe("the bound version", func() {
 		Expect(time.Since(start)).To(BeNumerically("<", 3*time.Second))
 	})
 
-	It("redacts a query-string token echoed by a failed ls-remote", func() {
+	It("refuses a query-string repo URL and redacts it from the error", func() {
 		secret := "secretquerytoken"
 		_, err := bindVersion(ctx, "/tmp", versionSpec{
 			Repo: "file:///nonexistent-path-abc123?token=" + secret,
@@ -287,6 +299,36 @@ var _ = Describe("the bound version", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).NotTo(ContainSubstring(secret))
 		Expect(err.Error()).To(ContainSubstring("[credentials-redacted]"))
+	})
+
+	It("refuses an unparseable URL repo and redacts it fail-closed", func() {
+		secret := "badportsecret"
+		_, err := bindVersion(ctx, "/tmp", versionSpec{
+			Repo: "https://user:" + secret + "@host:badport/repo",
+			Ref:  "master",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).NotTo(ContainSubstring(secret))
+		Expect(err.Error()).To(ContainSubstring("[repo-redacted]"))
+		Expect(redactRepo("https://user:" + secret + "@host:badport/repo")).To(
+			Equal("[repo-redacted]"),
+		)
+		Expect(sanitizeRepoText("fatal: "+"https://host:badport/repo", "https://host:badport/repo")).To(
+			Equal("fatal: [repo-redacted]"),
+		)
+	})
+
+	It("allows an ssh URL whose userinfo is only a username", func() {
+		Expect(validateRemoteRepo(ctx, "ssh://git@github.com/bborbe/nuke.git")).To(Succeed())
+		Expect(redactRepo("ssh://git@github.com/bborbe/nuke.git")).To(
+			Equal("ssh://git@github.com/bborbe/nuke.git"),
+		)
+		Expect(
+			validateRemoteRepo(ctx, "ssh://git:secret@github.com/bborbe/nuke.git"),
+		).NotTo(Succeed())
+		Expect(validateRemoteRepo(ctx, "https://ghs_token@github.com/bborbe/nuke.git")).NotTo(
+			Succeed(),
+		)
 	})
 
 	It("binds a remote ref to its commit and sees the ref move", func() {
@@ -610,6 +652,30 @@ var _ = Describe("version binding in the helper", func() {
 
 		Expect(code).To(Equal(exitOK))
 		Expect(run_.calls).To(Equal([]string{cmd}))
+	})
+
+	It("reports VERSION UNRESOLVED when the bound remote version cannot be resolved", func() {
+		cmd := "echo hi"
+		bound := boundVersion{
+			Kind: versionKindRemote,
+			Repo: "/nonexistent-version-repo-xyz",
+			Ref:  "master",
+			SHA:  strings.Repeat("a", 40),
+		}
+		card := cardBound(cmd, dir, bound)
+		store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+			return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return card, nil }
+
+		opts := newOptions(cmd, dir)
+		code := run(ctx, opts)
+
+		Expect(code).To(Equal(exitVersionMoved))
+		Expect(run_.calls).To(BeEmpty())
+		out := stdoutOf(opts)
+		Expect(out).To(ContainSubstring("VERSION UNRESOLVED: " + testItemID))
+		Expect(out).To(ContainSubstring(strings.Repeat("a", 40)))
 	})
 
 	It("stops a -resume of a cited card whose checkout moved", func() {

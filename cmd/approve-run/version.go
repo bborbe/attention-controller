@@ -254,7 +254,7 @@ func normalizeRemoteRepo(repo string) string {
 		return repo
 	}
 	if remoteRepoSlugRe.MatchString(repo) {
-		return "https://github.com/" + repo + ".git"
+		return "https://github.com/" + strings.TrimSuffix(repo, ".git") + ".git"
 	}
 	return repo
 }
@@ -322,15 +322,38 @@ func remoteRefPatterns(ref string) []string {
 	return []string{"refs/heads/" + base, "refs/tags/" + base}
 }
 
+// looksLikeURL reports whether repo is URL-shaped (has a scheme or a query)
+// rather than a plain local path or scp-like git spec.
+func looksLikeURL(repo string) bool {
+	return strings.Contains(repo, "://") || strings.Contains(repo, "?")
+}
+
+// sshUsernameOnly reports whether parsed is an ssh URL whose userinfo is only a
+// username (ssh://git@host/repo) — a username, not a credential.
+func sshUsernameOnly(parsed *url.URL) bool {
+	if parsed == nil || parsed.Scheme != "ssh" || parsed.User == nil {
+		return false
+	}
+	_, hasPassword := parsed.User.Password()
+	return !hasPassword
+}
+
 // redactRepo renders a repo value safe for an error message, a stop reason and
 // the state record: a URL's userinfo and query are dropped so a credential
-// embedded in a repo URL never reaches stdout, the board record or the state.
+// embedded in a repo URL never reaches stdout, the board record or the state. A
+// URL-shaped value that fails to parse is redacted whole (fail closed).
 func redactRepo(repo string) string {
 	parsed, err := url.Parse(repo)
-	if err != nil || parsed.Scheme == "" {
+	if err != nil {
+		if looksLikeURL(repo) {
+			return "[repo-redacted]"
+		}
 		return repo
 	}
 	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
+		return repo
+	}
+	if sshUsernameOnly(parsed) && parsed.RawQuery == "" && parsed.Fragment == "" {
 		return repo
 	}
 	return parsed.Scheme + "://" + parsed.Host + parsed.Path + "[credentials-redacted]"
@@ -338,10 +361,17 @@ func redactRepo(repo string) string {
 
 // sanitizeRepoText removes a repo URL's credential parts from free text (a git
 // error or stderr echo), so a query token or userinfo never reaches the stop
-// reason, the board record or the state.
+// reason, the board record or the state. A URL-shaped value that fails to
+// parse is replaced whole (fail closed).
 func sanitizeRepoText(text, repo string) string {
 	parsed, err := url.Parse(repo)
 	if err != nil {
+		if looksLikeURL(repo) {
+			text = strings.ReplaceAll(text, repo, "[repo-redacted]")
+			if idx := strings.Index(repo, "?"); idx >= 0 {
+				text = strings.ReplaceAll(text, repo[idx:], "?[credentials-redacted]")
+			}
+		}
 		return text
 	}
 	text = strings.ReplaceAll(text, repo, redactRepo(repo))
@@ -381,7 +411,9 @@ func isTransportHelperRepo(repo string) bool {
 // validateRemoteRepo refuses a repo value git would parse as an option, hand to
 // a transport helper, or that carries credentials: a leading `-` (option
 // injection such as --upload-pack), a `<helper>::` transport spec (ext:: and
-// friends), and a URL with userinfo (a credential-bearing URL).
+// friends), a URL with userinfo (except an ssh username-only URL like
+// ssh://git@host/repo), a URL with a query string or fragment, and a URL-shaped
+// value that does not parse.
 func validateRemoteRepo(ctx context.Context, repo string) error {
 	if repo == "" || strings.HasPrefix(repo, "-") {
 		return berrors.Errorf(ctx, "invalid version repo %q", redactRepo(repo))
@@ -391,10 +423,26 @@ func validateRemoteRepo(ctx context.Context, repo string) error {
 			ctx, "invalid version repo %q: transport helper not allowed", redactRepo(repo),
 		)
 	}
-	if parsed, err := url.Parse(repo); err == nil && parsed.User != nil {
+	parsed, err := url.Parse(repo)
+	if err != nil {
+		if looksLikeURL(repo) {
+			return berrors.Errorf(
+				ctx, "invalid version repo %q: unparseable URL", redactRepo(repo),
+			)
+		}
+		return nil
+	}
+	if parsed.User != nil && !sshUsernameOnly(parsed) {
 		return berrors.Errorf(
 			ctx,
 			"invalid version repo %q: a credential-bearing URL is not allowed; use an SSH URL or a credential helper",
+			redactRepo(repo),
+		)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return berrors.Errorf(
+			ctx,
+			"invalid version repo %q: a URL with a query string is not allowed; use an SSH URL or a credential helper",
 			redactRepo(repo),
 		)
 	}

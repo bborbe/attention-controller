@@ -88,12 +88,15 @@ version: none
   k8s-apply service clones `bborbe/nuke` master, so the version that matters is
   the remote ref, not the cwd's HEAD. Repo, ref and path are whitespace-escaped
   on the line (`%20` etc.) so a local repo path with a space round-trips. A
-  credential-bearing repo URL (URL userinfo) is refused; a URL's userinfo and
-  query are dropped from the stop reason and from the `ls-remote` error text (a
-  failed `ls-remote` echoes the URL, so the raw repo is replaced by its redacted
-  form). `git ls-remote` runs after `--` and rejects option-like and
-  `<helper>::` repos. Each probe is bounded by a 20 s timeout plus a 2 s
-  WaitDelay, with `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode=yes`.
+  credential-bearing repo URL is refused before the card is posted: any URL
+  userinfo except an ssh username-only URL (`ssh://git@host/repo`), a URL with a
+  query string or fragment, and a URL-shaped value that does not parse. So no
+  credential reaches the card payload, the state record or the stop reason; as
+  defence in depth the stop reason and the `ls-remote` error text also have the
+  raw repo replaced by its redacted form. `git ls-remote` runs after `--` and
+  rejects option-like and `<helper>::` repos. Each probe is bounded by a 20 s
+  timeout plus a 2 s WaitDelay, with `GIT_TERMINAL_PROMPT=0` and ssh
+  `BatchMode=yes`.
 - `none` says the cwd is not a git checkout, so no version is bound. Any other
   git probe error fails the bind (the card is not posted) instead of reading as
   `none`. The version line is read from the LAST line of the payload only, so
