@@ -33,7 +33,7 @@ var _ = Describe("a consumed key whose record was cleared", func() {
 		cmd := "brew upgrade --cask attention-controller"
 		key := stateKey(cmd, dir)
 		itemID := "aed1f831ea239560d26cd2e486a6f0b3"
-		payload := renderPayload(cmd, dir, "")
+		payload := noneBoundPayload(cmd, dir)
 
 		// The helper consumed the key once: the record and the evidence log both exist.
 		markUsed(ctx, dir, key, itemID, payload)
@@ -89,7 +89,9 @@ var _ = Describe("a consumed key whose record was cleared", func() {
 
 		// No record, no evidence: the negative control. Without this the first
 		// spec would pass on a helper that refused every invocation.
-		_, stop := refuseConsumedReRun(ctx, options{StateDir: dir}, cmd, dir, state{})
+		_, stop := refuseConsumedReRun(
+			ctx, options{StateDir: dir}, cmd, dir, renderPayload(cmd, dir, ""), state{},
+		)
 		Expect(stop).To(BeFalse(), "a key that never ran must not be refused")
 	})
 })

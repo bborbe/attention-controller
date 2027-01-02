@@ -1199,15 +1199,7 @@ func stopVersionRun(
 	}
 	// Clear the citation so the next invocation posts a fresh card bound to the
 	// version the code has now; the old card stays as the record of the stop.
-	key := stateKey(parsed.Cmd, parsed.Cwd)
-	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
-		record.VersionStopped = reason
-		record.ItemID = ""
-		record.UsedAt = ""
-		record.Payload = ""
-	}); err != nil {
-		fmt.Fprintf(opts.Stderr, "WARNING: record version stop for %s failed: %v\n", key, err)
-	}
+	clearVersionCitation(ctx, opts, stateKey(parsed.Cmd, parsed.Cwd), reason)
 	return exitVersionMoved
 }
 
@@ -1296,7 +1288,16 @@ func runCommand(
 		return exitDeclined
 	}
 
-	if rc, stop := refuseConsumedReRun(ctx, opts, cmd, cwd, record); stop {
+	// ⚠️ Bind the version before the consumed check and before posting: the
+	// consumed fingerprint is the bound payload the card carries, and a version
+	// that cannot be bound must not reach the operator as an unbound card.
+	version, payload, bindErr := bindCardPayload(ctx, opts, cmd, cwd)
+	if bindErr != nil {
+		fmt.Fprintf(opts.Stdout, "FAILED: could not bind the version (%v); nothing ran\n", bindErr)
+		return exitStoreFailure
+	}
+
+	if rc, stop := refuseConsumedReRun(ctx, opts, cmd, cwd, payload, record); stop {
 		return rc
 	}
 
@@ -1313,14 +1314,6 @@ func runCommand(
 		return exitRefused
 	}
 
-	// ⚠️ Bind the version before posting: the card must name the version the
-	// answer covers, and a version that cannot be bound must not reach the
-	// operator as an unbound card.
-	version, payload, bindErr := bindCardPayload(ctx, opts, cmd, cwd)
-	if bindErr != nil {
-		fmt.Fprintf(opts.Stdout, "FAILED: could not bind the version (%v); nothing ran\n", bindErr)
-		return exitStoreFailure
-	}
 	// ⚠️ Record the waiting helper BEFORE posting the card: an operator answer can
 	// land the instant the store accepts the post, and a helper_pid written after
 	// Post leaves a window where the executor sees the answered card and runs it
@@ -1334,10 +1327,7 @@ func runCommand(
 		)
 		return exitRefused
 	}
-	item, err := opts.Store.Post(
-		ctx,
-		buildPushRequest(payload, key, producerID, opts.Clock),
-	)
+	item, err := opts.Store.Post(ctx, buildPushRequest(payload, key, producerID, opts.Clock))
 	if err != nil {
 		markHelperDone(ctx, opts, key, "", false)
 		fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", err)
@@ -1412,10 +1402,13 @@ func waitPostedCard(
 func refuseConsumedReRun(
 	ctx context.Context,
 	opts options,
-	cmd, cwd string,
+	cmd, cwd, payload string,
 	record state,
 ) (int, bool) {
-	fingerprint := payloadFingerprint(renderPayload(cmd, cwd, opts.Reason))
+	// The fingerprint is the BOUND payload the card carries (the version line
+	// included), the same string markUsed records — a fingerprint of the unbound
+	// renderPayload would never match a consumed entry.
+	fingerprint := payloadFingerprint(payload)
 
 	// ⚠️ The consumed list is checked FIRST, not only the card the record
 	// currently cites: once a changed-reason invocation posts and runs a second
@@ -1487,7 +1480,8 @@ func resumeCitedCard(
 	wait, interval time.Duration,
 ) int {
 	itemID := record.ItemID
-	if _, getErr := opts.Store.Get(ctx, pkg.ItemID(itemID)); getErr != nil {
+	cited, getErr := opts.Store.Get(ctx, pkg.ItemID(itemID))
+	if getErr != nil {
 		if errors.Is(getErr, pkg.ErrItemNotFound) {
 			return refuseVanishedCitation(opts, itemID)
 		}
@@ -1496,6 +1490,11 @@ func resumeCitedCard(
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
 	resumedPayload := record.Payload
+	if resumedPayload == "" && cited != nil {
+		// The cited card's own payload is what the operator approved, so the
+		// consumed fingerprint names the same string the next bind computes.
+		resumedPayload = string(cited.Payload)
+	}
 	if resumedPayload == "" {
 		resumedPayload = renderPayload(cmd, cwd, opts.Reason)
 	}

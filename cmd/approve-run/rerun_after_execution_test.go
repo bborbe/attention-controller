@@ -77,7 +77,7 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 			DedupKey:        pkg.DedupKey("command-approval:" + key),
 			InterruptClass:  "approve",
 			Risk:            pkg.ElevatedRisk,
-			Payload:         pkg.Payload(renderPayload(cmd, dir, "")),
+			Payload:         pkg.Payload(noneBoundPayload(cmd, dir)),
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 			Options: pkg.AnswerOptions{
 				{Label: approveLabel, Recommended: true},

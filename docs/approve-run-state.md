@@ -87,7 +87,10 @@ version: none
   runs code outside the cwd, e.g. `k8s-apply-publish.sh prod <component>`, whose
   k8s-apply service clones `bborbe/nuke` master, so the version that matters is
   the remote ref, not the cwd's HEAD.
-- `none` says the cwd is not a git checkout, so no version is bound.
+- `none` says the cwd is not a git checkout, so no version is bound. Any other
+  git probe error fails the bind (the card is not posted) instead of reading as
+  `none`. The version line is read from the LAST line of the payload only, so
+  command text carrying a `version:` line cannot shadow the binding.
 
 The check runs directly before the start, in the helper and in the resident
 executor alike: the bound version is re-resolved and compared with the one on
@@ -101,9 +104,11 @@ VERSION UNRESOLVED: <item-id> -- ...
 
 Exit code 7 (`exitVersionMoved`). The card record gets a `failed` attempt whose
 reason names the old and the new version; the executor records the terminal
-state `version_moved`; the helper clears the record's `item_id` so the next run
-posts a fresh card bound to the new version. A card with no `version:` line
-(posted before this binding existed) binds no version and runs as before.
+state `version_moved`; the helper and the executor both clear the record's
+`item_id` (and its `used_at` / `payload`) so the next run posts a fresh card
+bound to the new version instead of resuming the stopped card. A card with no
+`version:` line (posted before this binding existed) binds no version and runs
+as before.
 
 ## When the cited card is gone
 

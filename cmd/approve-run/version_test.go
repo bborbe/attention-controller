@@ -48,6 +48,12 @@ func newVersionGitRepo() (string, string) {
 	return dir, strings.TrimSpace(runTestGit(dir, "rev-parse", "HEAD"))
 }
 
+// noneBoundPayload is the card payload the helper posts for a cwd outside git:
+// the command and cwd with a `version: none` line appended.
+func noneBoundPayload(cmd, cwd string) string {
+	return renderPayloadBound(cmd, cwd, "", boundVersion{Kind: versionKindNone})
+}
+
 // writeVersionTestFile writes content to dir/name.
 func writeVersionTestFile(dir, name, content string) {
 	Expect(os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)).To(Succeed())
@@ -114,6 +120,19 @@ var _ = Describe("the bound version", func() {
 		Expect(parsed.VersionErr).To(HaveOccurred())
 	})
 
+	It("reads the bound version from the last line so command text cannot shadow it", func() {
+		fake := strings.Repeat("f", 40)
+		real := strings.Repeat("a", 40)
+		cmd := "echo hi\nversion: git " + fake + " clean"
+		payload := renderPayloadBound(cmd, "/tmp", "", boundVersion{Kind: versionKindGit, Commit: real})
+
+		parsed, ok := parsePayload(payload)
+		Expect(ok).To(BeTrue())
+		Expect(parsed.HasVersion).To(BeTrue())
+		Expect(parsed.VersionErr).NotTo(HaveOccurred())
+		Expect(parsed.Version.Commit).To(Equal(real))
+	})
+
 	It("binds no version for a cwd outside git", func() {
 		dir, err := os.MkdirTemp("", "approve-run-version-nogit")
 		Expect(err).NotTo(HaveOccurred())
@@ -167,6 +186,27 @@ var _ = Describe("the bound version", func() {
 		Expect(
 			normalizeRemoteRepo("/tmp/nuke-remote"),
 		).To(Equal("/tmp/nuke-remote"))
+	})
+
+	It("keeps a relative local path as given instead of rewriting it to a GitHub URL", func() {
+		Expect(normalizeRemoteRepo("./nuke")).To(Equal("./nuke"))
+		Expect(normalizeRemoteRepo("../nuke")).To(Equal("../nuke"))
+		Expect(normalizeRemoteRepo("~/nuke")).To(Equal("~/nuke"))
+
+		root := GinkgoT().TempDir()
+		Expect(os.MkdirAll(filepath.Join(root, "sub", "repo"), 0o755)).To(Succeed())
+		orig, err := os.Getwd()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.Chdir(root)).To(Succeed())
+		DeferCleanup(func() { _ = os.Chdir(orig) })
+		Expect(normalizeRemoteRepo("sub/repo")).To(Equal("sub/repo"))
+	})
+
+	It("refuses an option-like or transport-helper remote repo", func() {
+		_, err := bindVersion(ctx, "/tmp", versionSpec{Repo: "-x", Ref: "master"})
+		Expect(err).To(HaveOccurred())
+		_, err = bindVersion(ctx, "/tmp", versionSpec{Repo: "ext::sh -c id", Ref: "master"})
+		Expect(err).To(HaveOccurred())
 	})
 
 	It("binds a remote ref to its commit and sees the ref move", func() {
@@ -347,6 +387,32 @@ var _ = Describe("version binding in the helper", func() {
 
 		Expect(code).To(Equal(exitOK))
 		Expect(run_.calls).To(Equal([]string{cmd}))
+	})
+
+	It("refuses a re-run of a consumed command using the bound payload fingerprint", func() {
+		repo, _ := newVersionGitRepo()
+		bound, err := bindVersion(ctx, repo, versionSpec{})
+		Expect(err).NotTo(HaveOccurred())
+
+		cmd := "echo hi"
+		card := cardBound(cmd, repo, bound)
+		store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+			return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return card, nil }
+
+		opts := newOptions(cmd, repo)
+		Expect(run(ctx, opts)).To(Equal(exitOK))
+		Expect(run_.calls).To(Equal([]string{cmd}))
+
+		store.posts = nil
+		second := newOptions(cmd, repo)
+		code := run(ctx, second)
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(store.posts).To(BeEmpty())
+		Expect(run_.calls).To(HaveLen(1))
+		Expect(stdoutOf(second)).To(ContainSubstring("was already consumed"))
 	})
 
 	It("posts the card with the cwd commit and clean state named", func() {
@@ -530,9 +596,10 @@ var _ = Describe("version binding in the executor", func() {
 		last := store.attempts[len(store.attempts)-1]
 		Expect(last.Reason).To(ContainSubstring(first))
 		Expect(last.Reason).To(ContainSubstring(second))
-		Expect(
-			loadState(dir, stateKey("echo hi", repo)).ExecStates[testItemID],
-		).To(Equal(execStateVersionMoved))
+		record := loadState(dir, stateKey("echo hi", repo))
+		Expect(record.ExecStates[testItemID]).To(Equal(execStateVersionMoved))
+		Expect(record.ItemID).To(BeEmpty())
+		Expect(record.VersionStopped).To(ContainSubstring(first))
 
 		// a later pass does nothing more
 		executorPass(ctx, opts)

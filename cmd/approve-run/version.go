@@ -9,7 +9,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -101,7 +104,6 @@ func (v boundVersion) String() string {
 }
 
 var (
-	versionLineRe     = regexp.MustCompile(`(?m)^version: (.+)$`)
 	versionGitCleanRe = regexp.MustCompile(`^git ([0-9a-f]{40}) clean$`)
 	versionGitDirtyRe = regexp.MustCompile(`^git ([0-9a-f]{40}) dirty ([0-9a-f]{16})$`)
 	versionRemoteRe   = regexp.MustCompile(`^remote (\S+) (\S+) ([0-9a-f]{40})(?: (.*))?$`)
@@ -113,15 +115,20 @@ func renderVersionLine(version boundVersion) string {
 	return "version: " + version.String()
 }
 
-// parseBoundVersion reads the bound version line from a card payload. found is
-// false for a card that carries no version line (posted before the binding
-// existed): such a card binds no version and runs as before.
+// parseBoundVersion reads the bound version from the LAST line of a card
+// payload. The version line is appended after the cwd line, so reading only the
+// final line stops command text that contains a `version:` line from shadowing
+// the real binding. found is false for a card that carries no version line
+// (posted before the binding existed): such a card binds no version and runs as
+// before.
 func parseBoundVersion(payload string) (boundVersion, bool, error) {
-	match := versionLineRe.FindStringSubmatch(payload)
-	if match == nil {
+	lines := strings.Split(strings.TrimRight(payload, "\n"), "\n")
+	last := lines[len(lines)-1]
+	const prefix = "version: "
+	if !strings.HasPrefix(last, prefix) {
 		return boundVersion{}, false, nil
 	}
-	version, err := parseVersionValue(strings.TrimSpace(match[1]))
+	version, err := parseVersionValue(strings.TrimSpace(strings.TrimPrefix(last, prefix)))
 	if err != nil {
 		return boundVersion{}, true, err
 	}
@@ -206,8 +213,18 @@ func bindRemoteVersion(ctx context.Context, repo, ref, path string) (boundVersio
 }
 
 // normalizeRemoteRepo expands the GitHub owner/name shorthand to its clone URL;
-// a URL or local path is kept as given.
+// a URL or a local path (absolute, relative, or an existing directory) is kept
+// as given, so a relative local path is never rewritten into a GitHub URL.
 func normalizeRemoteRepo(repo string) string {
+	if strings.ContainsAny(repo, ":\\~") ||
+		strings.HasPrefix(repo, ".") ||
+		strings.HasPrefix(repo, "/") ||
+		filepath.IsAbs(repo) {
+		return repo
+	}
+	if _, err := os.Stat(repo); err == nil {
+		return repo
+	}
 	if remoteRepoSlugRe.MatchString(repo) {
 		return "https://github.com/" + repo + ".git"
 	}
@@ -215,16 +232,25 @@ func normalizeRemoteRepo(repo string) string {
 }
 
 // probeCwdVersion resolves the cwd checkout's commit and the state of its
-// modified tracked files. A cwd outside git binds no version.
+// modified tracked files. A cwd outside git binds no version; any other probe
+// error fails closed (the bind fails) instead of reading as "no version".
 func probeCwdVersion(ctx context.Context, cwd string) (boundVersion, error) {
 	inside, err := gitOutput(ctx, cwd, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(inside) != "true" {
+	if err != nil {
+		if isNotAGitRepository(err) {
+			return boundVersion{Kind: versionKindNone}, nil
+		}
+		return boundVersion{}, berrors.Wrap(ctx, err, "probe cwd version failed")
+	}
+	if strings.TrimSpace(inside) != "true" {
 		return boundVersion{Kind: versionKindNone}, nil
 	}
 	commit, err := gitOutput(ctx, cwd, "rev-parse", "HEAD")
-	if err != nil || strings.TrimSpace(commit) == "" {
-		// A git checkout with no commit has no version to bind.
-		return boundVersion{Kind: versionKindNone}, nil
+	if err != nil {
+		return boundVersion{}, berrors.Wrap(ctx, err, "read cwd checkout commit failed")
+	}
+	if strings.TrimSpace(commit) == "" {
+		return boundVersion{}, berrors.Errorf(ctx, "cwd checkout has no commit")
 	}
 	status, err := gitOutput(ctx, cwd, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
@@ -268,9 +294,27 @@ func remoteRefPatterns(ref string) []string {
 	return []string{"refs/heads/" + base, "refs/tags/" + base}
 }
 
+// validateRemoteRepo refuses a repo value git would parse as an option or
+// hand to a transport helper: a leading `-` (option injection such as
+// --upload-pack) and an `ext::` helper URL.
+func validateRemoteRepo(ctx context.Context, repo string) error {
+	if repo == "" || strings.HasPrefix(repo, "-") {
+		return berrors.Errorf(ctx, "invalid version repo %q", repo)
+	}
+	if strings.HasPrefix(repo, "ext::") {
+		return berrors.Errorf(ctx, "invalid version repo %q: transport helper not allowed", repo)
+	}
+	return nil
+}
+
 // resolveRemoteRef asks the remote repo what commit ref currently points to.
 func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
-	args := append([]string{"ls-remote", repo}, remoteRefPatterns(ref)...)
+	if err := validateRemoteRepo(ctx, repo); err != nil {
+		return "", err
+	}
+	// `--` ends option parsing, so neither the repo nor a ref can be read as a
+	// git option.
+	args := append([]string{"ls-remote", "--", repo}, remoteRefPatterns(ref)...)
 	out, err := gitOutput(ctx, "", args...)
 	if err != nil {
 		return "", berrors.Wrapf(ctx, err, "resolve remote version %s %s failed", repo, ref)
@@ -299,24 +343,44 @@ func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
 	return "", berrors.Errorf(ctx, "remote version %s %s not found", repo, ref)
 }
 
+// gitProbeTimeout bounds one git version probe, so a hung remote cannot stall
+// the helper or the executor.
+const gitProbeTimeout = 20 * time.Second
+
+// isNotAGitRepository reports whether err is git's "not a git repository"
+// failure — the one probe error that means "no version is bound" rather than a
+// failed probe.
+func isNotAGitRepository(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "not a git repository")
+}
+
 // gitOutput runs git with args (in dir via -C when dir is set) and returns its
-// stdout without the trailing newline.
+// stdout without the trailing newline. The probe is bounded by gitProbeTimeout.
+// The log line names only the git subcommand and the argument count, never the
+// argv, because a repo URL can carry credentials.
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	full := args
 	if dir != "" {
 		full = append([]string{"-C", dir}, args...)
 	}
+	subcommand := ""
+	if len(args) > 0 {
+		subcommand = args[0]
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
+	defer cancel()
 	// #nosec G204 -- git is the version probe; its arguments are fixed flags or
-	// the caller-named version repo and ref.
-	cmd := exec.CommandContext(ctx, "git", full...)
+	// the caller-named version repo and ref, passed after `--`.
+	cmd := exec.CommandContext(probeCtx, "git", full...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	start := libtime.NewCurrentDateTime().Now()
 	if err := cmd.Run(); err != nil {
 		glog.Warningf(
-			"git %s failed elapsed_ms=%d err=%v",
-			strings.Join(full, " "),
+			"git %s failed args=%d elapsed_ms=%d err=%v",
+			subcommand,
+			len(full),
 			time.Since(start.Time()).Milliseconds(),
 			err,
 		)
@@ -324,13 +388,14 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 			ctx,
 			err,
 			"git %s failed: %s",
-			strings.Join(full, " "),
+			subcommand,
 			strings.TrimSpace(stderr.String()),
 		)
 	}
 	glog.V(1).Infof(
-		"git %s ok bytes=%d elapsed_ms=%d",
-		strings.Join(full, " "),
+		"git %s ok args=%d bytes=%d elapsed_ms=%d",
+		subcommand,
+		len(full),
 		stdout.Len(),
 		time.Since(start.Time()).Milliseconds(),
 	)
@@ -387,7 +452,22 @@ func sameVersion(a, b boundVersion) bool {
 	case versionKindGit:
 		return a.Commit == b.Commit && a.Dirty == b.Dirty
 	case versionKindRemote:
-		return a.Repo == b.Repo && a.Ref == b.Ref && a.SHA == b.SHA
+		return a.Repo == b.Repo && a.Ref == b.Ref && a.Path == b.Path && a.SHA == b.SHA
 	}
 	return true
+}
+
+// clearVersionCitation records why a start was stopped on the key's state
+// record and clears the card citation, so the next invocation posts a fresh
+// card bound to the version the code has now instead of resuming the stopped
+// one. Shared by the helper and the resident executor.
+func clearVersionCitation(ctx context.Context, opts options, key, reason string) {
+	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		record.VersionStopped = reason
+		record.ItemID = ""
+		record.UsedAt = ""
+		record.Payload = ""
+	}); err != nil {
+		fmt.Fprintf(opts.Stderr, "WARNING: record version stop for %s failed: %v\n", key, err)
+	}
 }
