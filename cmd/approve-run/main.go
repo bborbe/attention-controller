@@ -1199,7 +1199,7 @@ func stopVersionRun(
 	}
 	// Clear the citation so the next invocation posts a fresh card bound to the
 	// version the code has now; the old card stays as the record of the stop.
-	clearVersionCitation(ctx, opts, stateKey(parsed.Cmd, parsed.Cwd), reason)
+	clearVersionCitation(ctx, opts, stateKey(parsed.Cmd, parsed.Cwd), itemID, reason)
 	return exitVersionMoved
 }
 

@@ -86,7 +86,11 @@ version: none
   posted and the card names the commit it resolved to. Use it when the command
   runs code outside the cwd, e.g. `k8s-apply-publish.sh prod <component>`, whose
   k8s-apply service clones `bborbe/nuke` master, so the version that matters is
-  the remote ref, not the cwd's HEAD.
+  the remote ref, not the cwd's HEAD. Repo, ref and path are whitespace-escaped
+  on the line (`%20` etc.) so a local repo path with a space round-trips. A
+  credential-bearing repo URL (URL userinfo) is refused, and repo values in
+  errors and stop reasons are redacted (userinfo and query dropped); `git
+  ls-remote` runs after `--` and rejects option-like and `<helper>::` repos.
 - `none` says the cwd is not a git checkout, so no version is bound. Any other
   git probe error fails the bind (the card is not posted) instead of reading as
   `none`. The version line is read from the LAST line of the payload only, so

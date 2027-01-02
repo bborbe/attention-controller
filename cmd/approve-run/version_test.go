@@ -94,6 +94,13 @@ var _ = Describe("the bound version", func() {
 				SHA:  sha,
 				Path: "alerts",
 			},
+			{
+				Kind: versionKindRemote,
+				Repo: "/tmp/nuke repo",
+				Ref:  "master",
+				SHA:  sha,
+				Path: "sub dir",
+			},
 		}
 		for _, version := range versions {
 			payload := renderPayloadBound("echo hi", "/tmp", "", version)
@@ -207,6 +214,22 @@ var _ = Describe("the bound version", func() {
 		Expect(err).To(HaveOccurred())
 		_, err = bindVersion(ctx, "/tmp", versionSpec{Repo: "ext::sh -c id", Ref: "master"})
 		Expect(err).To(HaveOccurred())
+		_, err = bindVersion(ctx, "/tmp", versionSpec{Repo: "foo::bar", Ref: "master"})
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("refuses a credential-bearing repo URL and redacts it from the error", func() {
+		secret := "ghs_supersecrettoken"
+		_, err := bindVersion(ctx, "/tmp", versionSpec{
+			Repo: "https://x-access-token:" + secret + "@github.com/bborbe/nuke.git",
+			Ref:  "master",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).NotTo(ContainSubstring(secret))
+		Expect(err.Error()).To(ContainSubstring("credential-bearing"))
+		Expect(redactRepo("https://user:pass@github.com/bborbe/nuke.git")).To(
+			Equal("https://github.com/bborbe/nuke.git (credentials redacted)"),
+		)
 	})
 
 	It("binds a remote ref to its commit and sees the ref move", func() {
@@ -605,6 +628,36 @@ var _ = Describe("version binding in the executor", func() {
 		executorPass(ctx, opts)
 		Expect(run_.calls).To(BeEmpty())
 		Expect(store.attempts).To(HaveLen(3))
+	})
+
+	It("keeps a newer card's citation when the executor stops an older card on a moved version", func() {
+		repo, _ := newVersionGitRepo()
+		bound, err := bindVersion(ctx, repo, versionSpec{})
+		Expect(err).NotTo(HaveOccurred())
+		commitVersionTestFile(repo, "file.txt", "two\n")
+
+		card := executorCard("echo hi", repo, bound)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return card, nil }
+		opts := newOptions()
+		key := stateKey("echo hi", repo)
+		newerID := strings.Repeat("b", storeItemIDLen)
+		Expect(saveState(ctx, dir, key, state{
+			ItemID: newerID,
+			Cmd:    "echo hi",
+			Cwd:    repo,
+		})).To(Succeed())
+
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+
+		Expect(run_.calls).To(BeEmpty())
+		record := loadState(dir, key)
+		Expect(record.ItemID).To(Equal(newerID), "the newer card's citation must survive")
+		Expect(record.VersionStopped).NotTo(BeEmpty())
 	})
 
 	It("stops the executor's run when a tracked file changed after the card was asked", func() {

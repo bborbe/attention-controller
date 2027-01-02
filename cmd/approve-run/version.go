@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +86,8 @@ func (s *versionStop) Reason() string {
 }
 
 // String renders the bound version the way the card and the refusal name it.
+// Remote fields are whitespace-escaped, so a repo path containing a space
+// round-trips through the payload line.
 func (v boundVersion) String() string {
 	switch v.Kind {
 	case versionKindGit:
@@ -93,9 +96,10 @@ func (v boundVersion) String() string {
 		}
 		return "git " + v.Commit + " dirty " + v.Dirty
 	case versionKindRemote:
-		text := "remote " + v.Repo + " " + v.Ref + " " + v.SHA
+		text := "remote " + escapeVersionField(v.Repo) + " " +
+			escapeVersionField(v.Ref) + " " + v.SHA
 		if v.Path != "" {
-			text += " " + v.Path
+			text += " " + escapeVersionField(v.Path)
 		}
 		return text
 	default:
@@ -103,10 +107,25 @@ func (v boundVersion) String() string {
 	}
 }
 
+// escapeVersionField escapes the characters that would split a remote version
+// field on the payload line.
+func escapeVersionField(value string) string {
+	return strings.NewReplacer(
+		"%", "%25", " ", "%20", "\t", "%09", "\n", "%0A", "\r", "%0D",
+	).Replace(value)
+}
+
+// unescapeVersionField reverses escapeVersionField.
+func unescapeVersionField(value string) string {
+	return strings.NewReplacer(
+		"%20", " ", "%09", "\t", "%0A", "\n", "%0D", "\r", "%25", "%",
+	).Replace(value)
+}
+
 var (
 	versionGitCleanRe = regexp.MustCompile(`^git ([0-9a-f]{40}) clean$`)
 	versionGitDirtyRe = regexp.MustCompile(`^git ([0-9a-f]{40}) dirty ([0-9a-f]{16})$`)
-	versionRemoteRe   = regexp.MustCompile(`^remote (\S+) (\S+) ([0-9a-f]{40})(?: (.*))?$`)
+	versionRemoteRe   = regexp.MustCompile(`^remote (\S+) (\S+) ([0-9a-f]{40})(?: (\S+))?$`)
 	remoteRepoSlugRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
@@ -149,10 +168,10 @@ func parseVersionValue(value string) (boundVersion, error) {
 	if match := versionRemoteRe.FindStringSubmatch(value); match != nil {
 		return boundVersion{
 			Kind: versionKindRemote,
-			Repo: match[1],
-			Ref:  match[2],
+			Repo: unescapeVersionField(match[1]),
+			Ref:  unescapeVersionField(match[2]),
 			SHA:  match[3],
-			Path: strings.TrimSpace(match[4]),
+			Path: unescapeVersionField(match[4]),
 		}, nil
 	}
 	return boundVersion{}, berrors.Errorf(
@@ -294,15 +313,39 @@ func remoteRefPatterns(ref string) []string {
 	return []string{"refs/heads/" + base, "refs/tags/" + base}
 }
 
-// validateRemoteRepo refuses a repo value git would parse as an option or
-// hand to a transport helper: a leading `-` (option injection such as
-// --upload-pack) and an `ext::` helper URL.
+// redactRepo renders a repo value safe for an error message, a stop reason and
+// the state record: a URL's userinfo and query are dropped so a credential
+// embedded in a repo URL never reaches stdout, the board record or the state.
+func redactRepo(repo string) string {
+	parsed, err := url.Parse(repo)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return repo
+	}
+	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
+		return repo
+	}
+	return parsed.Scheme + "://" + parsed.Host + parsed.Path + " (credentials redacted)"
+}
+
+// validateRemoteRepo refuses a repo value git would parse as an option, hand to
+// a transport helper, or that carries credentials: a leading `-` (option
+// injection such as --upload-pack), any `<helper>::` transport spec (ext:: and
+// friends), and a URL with userinfo (a credential-bearing URL).
 func validateRemoteRepo(ctx context.Context, repo string) error {
 	if repo == "" || strings.HasPrefix(repo, "-") {
-		return berrors.Errorf(ctx, "invalid version repo %q", repo)
+		return berrors.Errorf(ctx, "invalid version repo %q", redactRepo(repo))
 	}
-	if strings.HasPrefix(repo, "ext::") {
-		return berrors.Errorf(ctx, "invalid version repo %q: transport helper not allowed", repo)
+	if strings.Contains(repo, "::") && !strings.Contains(repo, "://") {
+		return berrors.Errorf(
+			ctx, "invalid version repo %q: transport helper not allowed", redactRepo(repo),
+		)
+	}
+	if parsed, err := url.Parse(repo); err == nil && parsed.User != nil {
+		return berrors.Errorf(
+			ctx,
+			"invalid version repo %q: a credential-bearing URL is not allowed; use an SSH URL or a credential helper",
+			redactRepo(repo),
+		)
 	}
 	return nil
 }
@@ -317,7 +360,9 @@ func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
 	args := append([]string{"ls-remote", "--", repo}, remoteRefPatterns(ref)...)
 	out, err := gitOutput(ctx, "", args...)
 	if err != nil {
-		return "", berrors.Wrapf(ctx, err, "resolve remote version %s %s failed", repo, ref)
+		return "", berrors.Wrapf(
+			ctx, err, "resolve remote version %s %s failed", redactRepo(repo), ref,
+		)
 	}
 	refs := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -340,7 +385,7 @@ func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
 	if sha, ok := refs[ref]; ok {
 		return sha, nil
 	}
-	return "", berrors.Errorf(ctx, "remote version %s %s not found", repo, ref)
+	return "", berrors.Errorf(ctx, "remote version %s %s not found", redactRepo(repo), ref)
 }
 
 // gitProbeTimeout bounds one git version probe, so a hung remote cannot stall
@@ -372,6 +417,9 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	// #nosec G204 -- git is the version probe; its arguments are fixed flags or
 	// the caller-named version repo and ref, passed after `--`.
 	cmd := exec.CommandContext(probeCtx, "git", full...)
+	// LC_ALL=C keeps git's messages in English, so the "not a git repository"
+	// check below does not depend on the operator's locale.
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -461,12 +509,18 @@ func sameVersion(a, b boundVersion) bool {
 // record and clears the card citation, so the next invocation posts a fresh
 // card bound to the version the code has now instead of resuming the stopped
 // one. Shared by the helper and the resident executor.
-func clearVersionCitation(ctx context.Context, opts options, key, reason string) {
+//
+// ⚠️ The citation is cleared only when the record still cites the stopped card
+// (itemID): a newer card posted meanwhile keeps its citation, or clearing it
+// would strand that card and invite a duplicate.
+func clearVersionCitation(ctx context.Context, opts options, key, itemID, reason string) {
 	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		record.VersionStopped = reason
-		record.ItemID = ""
-		record.UsedAt = ""
-		record.Payload = ""
+		if record.ItemID == itemID {
+			record.ItemID = ""
+			record.UsedAt = ""
+			record.Payload = ""
+		}
 	}); err != nil {
 		fmt.Fprintf(opts.Stderr, "WARNING: record version stop for %s failed: %v\n", key, err)
 	}
