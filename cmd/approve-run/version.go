@@ -327,13 +327,33 @@ func remoteRefPatterns(ref string) []string {
 // embedded in a repo URL never reaches stdout, the board record or the state.
 func redactRepo(repo string) string {
 	parsed, err := url.Parse(repo)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || parsed.Scheme == "" {
 		return repo
 	}
 	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
 		return repo
 	}
 	return parsed.Scheme + "://" + parsed.Host + parsed.Path + "[credentials-redacted]"
+}
+
+// sanitizeRepoText removes a repo URL's credential parts from free text (a git
+// error or stderr echo), so a query token or userinfo never reaches the stop
+// reason, the board record or the state.
+func sanitizeRepoText(text, repo string) string {
+	parsed, err := url.Parse(repo)
+	if err != nil {
+		return text
+	}
+	text = strings.ReplaceAll(text, repo, redactRepo(repo))
+	if parsed.User != nil {
+		text = strings.ReplaceAll(text, parsed.User.String()+"@", "")
+		text = strings.ReplaceAll(text, parsed.User.String(), "[credentials-redacted]")
+	}
+	if parsed.RawQuery != "" {
+		text = strings.ReplaceAll(text, "?"+parsed.RawQuery, "?[credentials-redacted]")
+		text = strings.ReplaceAll(text, parsed.RawQuery, "[credentials-redacted]")
+	}
+	return text
 }
 
 // isTransportHelperRepo reports whether repo is a git transport-helper spec
@@ -391,8 +411,12 @@ func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
 	args := append([]string{"ls-remote", "--", repo}, remoteRefPatterns(ref)...)
 	out, err := gitOutput(ctx, "", args...)
 	if err != nil {
-		return "", berrors.Wrapf(
-			ctx, err, "resolve remote version %s %s failed", redactRepo(repo), ref,
+		return "", berrors.Errorf(
+			ctx,
+			"resolve remote version %s %s failed: %s",
+			redactRepo(repo),
+			ref,
+			sanitizeRepoText(err.Error(), repo),
 		)
 	}
 	refs := map[string]string{}
@@ -420,8 +444,13 @@ func resolveRemoteRef(ctx context.Context, repo, ref string) (string, error) {
 }
 
 // gitProbeTimeout bounds one git version probe, so a hung remote cannot stall
-// the helper or the executor.
-const gitProbeTimeout = 20 * time.Second
+// the helper or the executor. gitWaitDelay bounds the wait for a child process
+// that inherited the stdout/stderr pipes and holds them open after the context
+// cancels the probe.
+var (
+	gitProbeTimeout = 20 * time.Second
+	gitWaitDelay    = 2 * time.Second
+)
 
 // isNotAGitRepository reports whether err is git's "not a git repository"
 // failure — the one probe error that means "no version is bound" rather than a
@@ -431,9 +460,9 @@ func isNotAGitRepository(err error) bool {
 }
 
 // gitOutput runs git with args (in dir via -C when dir is set) and returns its
-// stdout without the trailing newline. The probe is bounded by gitProbeTimeout.
-// The log line names only the git subcommand and the argument count, never the
-// argv, because a repo URL can carry credentials.
+// stdout without the trailing newline. The probe is bounded by gitProbeTimeout
+// and WaitDelay. The log line names only the git subcommand and the argument
+// count, never the argv, because a repo URL can carry credentials.
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	full := args
 	if dir != "" {
@@ -448,9 +477,19 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	// #nosec G204 -- git is the version probe; its arguments are fixed flags or
 	// the caller-named version repo and ref, passed after `--`.
 	cmd := exec.CommandContext(probeCtx, "git", full...)
+	// WaitDelay closes the output pipes after the context cancels, so a child
+	// process that inherited them cannot hold the probe open past its timeout.
+	cmd.WaitDelay = gitWaitDelay
 	// LC_ALL=C keeps git's messages in English, so the "not a git repository"
-	// check below does not depend on the operator's locale.
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	// check below does not depend on the operator's locale; GIT_TERMINAL_PROMPT
+	// and the ssh BatchMode keep a private remote from blocking on a prompt.
+	cmd.Env = append(
+		os.Environ(),
+		"LC_ALL=C",
+		"LANG=C",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_SSH_COMMAND=ssh -o BatchMode=yes",
+	)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

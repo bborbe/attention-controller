@@ -261,6 +261,34 @@ var _ = Describe("the bound version", func() {
 		)
 	})
 
+	It("bounds a hung git probe and a child that holds the output pipe", func() {
+		fakeDir := GinkgoT().TempDir()
+		script := "#!/bin/sh\nsleep 10 &\nsleep 10\n"
+		Expect(os.WriteFile(filepath.Join(fakeDir, "git"), []byte(script), 0o755)).To(Succeed())
+		GinkgoT().Setenv("PATH", fakeDir+":"+os.Getenv("PATH"))
+		origTimeout, origDelay := gitProbeTimeout, gitWaitDelay
+		DeferCleanup(func() { gitProbeTimeout, gitWaitDelay = origTimeout, origDelay })
+		gitProbeTimeout = 300 * time.Millisecond
+		gitWaitDelay = 300 * time.Millisecond
+
+		start := time.Now()
+		_, err := gitOutput(context.Background(), "/tmp", "rev-parse", "HEAD")
+
+		Expect(err).To(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically("<", 3*time.Second))
+	})
+
+	It("redacts a query-string token echoed by a failed ls-remote", func() {
+		secret := "secretquerytoken"
+		_, err := bindVersion(ctx, "/tmp", versionSpec{
+			Repo: "file:///nonexistent-path-abc123?token=" + secret,
+			Ref:  "master",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).NotTo(ContainSubstring(secret))
+		Expect(err.Error()).To(ContainSubstring("[credentials-redacted]"))
+	})
+
 	It("binds a remote ref to its commit and sees the ref move", func() {
 		remote, first := newVersionGitRepo()
 		cwd, err := os.MkdirTemp("", "approve-run-version-cwd")
@@ -582,6 +610,26 @@ var _ = Describe("version binding in the helper", func() {
 
 		Expect(code).To(Equal(exitOK))
 		Expect(run_.calls).To(Equal([]string{cmd}))
+	})
+
+	It("stops a -resume of a cited card whose checkout moved", func() {
+		repo, _ := newVersionGitRepo()
+		bound, err := bindVersion(ctx, repo, versionSpec{})
+		Expect(err).NotTo(HaveOccurred())
+		commitVersionTestFile(repo, "file.txt", "two\n")
+
+		cmd := "echo hi"
+		card := cardBound(cmd, repo, bound)
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return card, nil }
+
+		opts := newOptions("", repo)
+		opts.Resume = testItemID
+		opts.ExpectOption = approveLabel
+		code := run(ctx, opts)
+
+		Expect(code).To(Equal(exitVersionMoved))
+		Expect(run_.calls).To(BeEmpty())
+		Expect(stdoutOf(opts)).To(ContainSubstring("VERSION MOVED: " + testItemID))
 	})
 
 	It("refuses a card whose version line is unreadable", func() {

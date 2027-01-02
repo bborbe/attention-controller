@@ -88,9 +88,12 @@ version: none
   k8s-apply service clones `bborbe/nuke` master, so the version that matters is
   the remote ref, not the cwd's HEAD. Repo, ref and path are whitespace-escaped
   on the line (`%20` etc.) so a local repo path with a space round-trips. A
-  credential-bearing repo URL (URL userinfo) is refused, and repo values in
-  errors and stop reasons are redacted (userinfo and query dropped); `git
-  ls-remote` runs after `--` and rejects option-like and `<helper>::` repos.
+  credential-bearing repo URL (URL userinfo) is refused; a URL's userinfo and
+  query are dropped from the stop reason and from the `ls-remote` error text (a
+  failed `ls-remote` echoes the URL, so the raw repo is replaced by its redacted
+  form). `git ls-remote` runs after `--` and rejects option-like and
+  `<helper>::` repos. Each probe is bounded by a 20 s timeout plus a 2 s
+  WaitDelay, with `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode=yes`.
 - `none` says the cwd is not a git checkout, so no version is bound. Any other
   git probe error fails the bind (the card is not posted) instead of reading as
   `none`. The version line is read from the LAST line of the payload only, so
@@ -99,8 +102,8 @@ version: none
 The check runs just before the card is consumed in the helper and just before
 the claim in the executor: the bound version is re-resolved and compared with
 the one on the card. The consumption/claim write (and the helper's store round
-trip) still sit between the check and the command's start — the residual window
-the task's Limit names. When it differs — or the current version cannot be
+trip) still sit between the check and the command's start, so a change in that
+window is not caught. When it differs — or the current version cannot be
 resolved — nothing runs and the worker gets a distinct result:
 
 ```
@@ -108,13 +111,14 @@ VERSION MOVED: <item-id> -- the card is bound to <old>, but the code is now <new
 VERSION UNRESOLVED: <item-id> -- ...
 ```
 
-Exit code 7 (`exitVersionMoved`). The card record gets a `failed` attempt whose
-reason names the old and the new version; the executor records the terminal
-state `version_moved`; the helper and the executor both clear the record's
-`item_id` (and its `used_at` / `payload`) so the next run posts a fresh card
-bound to the new version instead of resuming the stopped card. A card with no
-`version:` line (posted before this binding existed) binds no version and runs
-as before.
+Both exit 7 (`exitVersionMoved`). The card record gets a `failed` attempt under
+`approve-run:client` from the helper, or under `approve-run:executor` with the
+terminal state `version_moved` from the executor; the reason names the old and
+the new version. Both clear the record's `item_id` (and its `used_at` /
+`payload`) when the record still cites the stopped card, so the next run posts
+a fresh card bound to the new version instead of resuming the stopped card; a
+newer card's citation is left untouched. A card with no `version:` line (posted
+before this binding existed) binds no version and runs as before.
 
 ## When the cited card is gone
 
