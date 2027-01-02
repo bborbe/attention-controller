@@ -121,7 +121,12 @@ func (c *PaneClient) SessionPane(
 		PaneID string `json:"pane_id"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return SessionPaneResult{}, errors.Wrapf(ctx, err, "parse session pane %s failed", sessionID)
+		return SessionPaneResult{}, errors.Wrapf(
+			ctx,
+			err,
+			"parse session pane %s failed",
+			sessionID,
+		)
 	}
 	paneID, err := strconv.Atoi(envelope.PaneID)
 	if err != nil {

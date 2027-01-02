@@ -39,8 +39,11 @@ var _ = Describe("the typing turn of a continued session", func() {
 		writeTranscript(root, oldID,
 			`{"type":"continued-in","timestamp":"2026-01-02T10:00:00Z","sessionId":"`+oldID+
 				`","continuedInSessionId":"`+newID+`"}`+"\n")
-		writeTranscript(root, newID,
-			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n")
+		writeTranscript(
+			root,
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n",
+		)
 
 		carrier := &paneCarrier{transcripts: NewTranscriptReader(root)}
 
@@ -104,7 +107,9 @@ var _ = Describe("two deliveries of a continued session at the same moment", fun
 		)).To(Succeed())
 		Expect(os.WriteFile(
 			filepath.Join(dir, newID+".jsonl"),
-			[]byte(`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n"),
+			[]byte(
+				`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n",
+			),
 			0o600,
 		)).To(Succeed())
 

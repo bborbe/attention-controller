@@ -331,7 +331,8 @@ func (c *paneCarrier) Continuation(sessionID string) (ids []string, current stri
 	chain := chains.ContinuationChain(sessionID)
 	current = sessionID
 	for _, segment := range chain.Segments {
-		if len(ids) > 0 && current == ids[len(ids)-1] && ends.ContinuationEndsAt(current, segment.SessionID) {
+		if len(ids) > 0 && current == ids[len(ids)-1] &&
+			ends.ContinuationEndsAt(current, segment.SessionID) {
 			current = segment.SessionID
 		}
 		ids = append(ids, segment.SessionID)

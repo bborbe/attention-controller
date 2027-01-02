@@ -109,134 +109,143 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 			"5 concurrent readers share one build")
 	})
 
-	It("finishes the build after its caller leaves and serves the next caller from the memo", func() {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		buildCtxCh := make(chan context.Context, 1)
-		var once sync.Once
-		var calls int32
-		store := &singleFlightStore{read: func(c context.Context) (Items, error) {
-			atomic.AddInt32(&calls, 1)
-			once.Do(func() {
-				buildCtxCh <- c
-				close(started)
-			})
-			<-release
-			return Items{}, nil
-		}}
-		reader := newSingleFlightReader(store, now)
-
-		reqCtx, cancel := context.WithCancel(ctx)
-		errA := make(chan error, 1)
-		go func() {
-			_, err := reader.Read(reqCtx)
-			errA <- err
-		}()
-		Eventually(started).Should(BeClosed())
-		buildCtx := <-buildCtxCh
-		deadline, hasDeadline := buildCtx.Deadline()
-		Expect(hasDeadline).To(BeTrue(), "one build carries its own upper bound")
-		Expect(time.Until(deadline)).To(BeNumerically("<=", whoNeedsMeBuildTimeout))
-
-		// The caller leaves while the build runs.
-		cancel()
-
-		// The next caller arrives before the build finishes and joins it; the
-		// build is released shortly after.
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			close(release)
-		}()
-		feedB, errB := reader.Read(ctx)
-		Expect(errB).To(BeNil())
-		Expect(feedB.Source).NotTo(BeEmpty())
-
-		// The caller that left gets the cancellation error; the build still ran
-		// to completion and filled the memo.
-		Expect(<-errA).To(HaveOccurred())
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)),
-			"the next caller received the build the leaving caller started")
-
-		// A later caller inside the TTL is served from the memo, no new build.
-		_, errC := reader.Read(ctx)
-		Expect(errC).To(BeNil())
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
-	})
-
-	It("returns the cancellation to a waiter that leaves while the build completes for the builder", func() {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var once sync.Once
-		var calls int32
-		store := &singleFlightStore{read: func(_ context.Context) (Items, error) {
-			atomic.AddInt32(&calls, 1)
-			once.Do(func() { close(started) })
-			<-release
-			return Items{}, nil
-		}}
-		reader := newSingleFlightReader(store, now)
-
-		errA := make(chan error, 1)
-		go func() {
-			_, err := reader.Read(ctx)
-			errA <- err
-		}()
-		Eventually(started).Should(BeClosed())
-
-		ctxB, cancelB := context.WithCancel(ctx)
-		errB := make(chan error, 1)
-		go func() {
-			_, err := reader.Read(ctxB)
-			errB <- err
-		}()
-		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1),
-			"the waiter is inside waitBuild before it cancels")
-		cancelB()
-		Expect(<-errB).To(HaveOccurred())
-
-		close(release)
-		Expect(<-errA).To(BeNil())
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
-	})
-
-	It("recovers a panicking build so waiters get an error and the next call starts a fresh build", func() {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var calls int32
-		store := &singleFlightStore{read: func(_ context.Context) (Items, error) {
-			if atomic.AddInt32(&calls, 1) == 1 {
-				close(started)
+	It(
+		"finishes the build after its caller leaves and serves the next caller from the memo",
+		func() {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			buildCtxCh := make(chan context.Context, 1)
+			var once sync.Once
+			var calls int32
+			store := &singleFlightStore{read: func(c context.Context) (Items, error) {
+				atomic.AddInt32(&calls, 1)
+				once.Do(func() {
+					buildCtxCh <- c
+					close(started)
+				})
 				<-release
-				panic("boom")
-			}
-			return Items{}, nil
-		}}
-		reader := newSingleFlightReader(store, now)
+				return Items{}, nil
+			}}
+			reader := newSingleFlightReader(store, now)
 
-		errA := make(chan error, 1)
-		go func() {
-			_, err := reader.Read(ctx)
-			errA <- err
-		}()
-		Eventually(started).Should(BeClosed())
+			reqCtx, cancel := context.WithCancel(ctx)
+			errA := make(chan error, 1)
+			go func() {
+				_, err := reader.Read(reqCtx)
+				errA <- err
+			}()
+			Eventually(started).Should(BeClosed())
+			buildCtx := <-buildCtxCh
+			deadline, hasDeadline := buildCtx.Deadline()
+			Expect(hasDeadline).To(BeTrue(), "one build carries its own upper bound")
+			Expect(time.Until(deadline)).To(BeNumerically("<=", whoNeedsMeBuildTimeout))
 
-		errB := make(chan error, 1)
-		go func() {
-			_, err := reader.Read(ctx)
-			errB <- err
-		}()
-		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1),
-			"the waiter is inside waitBuild before the build panics")
-		close(release)
+			// The caller leaves while the build runs.
+			cancel()
 
-		Expect(<-errA).To(HaveOccurred(), "the builder gets an error, not a hung call")
-		Expect(<-errB).To(HaveOccurred(), "the waiter gets an error, not a hung call")
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+			// The next caller arrives before the build finishes and joins it; the
+			// build is released shortly after.
+			go func() {
+				time.Sleep(200 * time.Millisecond)
+				close(release)
+			}()
+			feedB, errB := reader.Read(ctx)
+			Expect(errB).To(BeNil())
+			Expect(feedB.Source).NotTo(BeEmpty())
 
-		// The reader is not wedged: the next call starts a fresh build.
-		feed, err := reader.Read(ctx)
-		Expect(err).To(BeNil())
-		Expect(feed.Source).NotTo(BeEmpty())
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(2)))
-	})
+			// The caller that left gets the cancellation error; the build still ran
+			// to completion and filled the memo.
+			Expect(<-errA).To(HaveOccurred())
+			Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)),
+				"the next caller received the build the leaving caller started")
+
+			// A later caller inside the TTL is served from the memo, no new build.
+			_, errC := reader.Read(ctx)
+			Expect(errC).To(BeNil())
+			Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+		},
+	)
+
+	It(
+		"returns the cancellation to a waiter that leaves while the build completes for the builder",
+		func() {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			var calls int32
+			store := &singleFlightStore{read: func(_ context.Context) (Items, error) {
+				atomic.AddInt32(&calls, 1)
+				once.Do(func() { close(started) })
+				<-release
+				return Items{}, nil
+			}}
+			reader := newSingleFlightReader(store, now)
+
+			errA := make(chan error, 1)
+			go func() {
+				_, err := reader.Read(ctx)
+				errA <- err
+			}()
+			Eventually(started).Should(BeClosed())
+
+			ctxB, cancelB := context.WithCancel(ctx)
+			errB := make(chan error, 1)
+			go func() {
+				_, err := reader.Read(ctxB)
+				errB <- err
+			}()
+			Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1),
+				"the waiter is inside waitBuild before it cancels")
+			cancelB()
+			Expect(<-errB).To(HaveOccurred())
+
+			close(release)
+			Expect(<-errA).To(BeNil())
+			Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+		},
+	)
+
+	It(
+		"recovers a panicking build so waiters get an error and the next call starts a fresh build",
+		func() {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var calls int32
+			store := &singleFlightStore{read: func(_ context.Context) (Items, error) {
+				if atomic.AddInt32(&calls, 1) == 1 {
+					close(started)
+					<-release
+					panic("boom")
+				}
+				return Items{}, nil
+			}}
+			reader := newSingleFlightReader(store, now)
+
+			errA := make(chan error, 1)
+			go func() {
+				_, err := reader.Read(ctx)
+				errA <- err
+			}()
+			Eventually(started).Should(BeClosed())
+
+			errB := make(chan error, 1)
+			go func() {
+				_, err := reader.Read(ctx)
+				errB <- err
+			}()
+			Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1),
+				"the waiter is inside waitBuild before the build panics")
+			close(release)
+
+			Expect(<-errA).To(HaveOccurred(), "the builder gets an error, not a hung call")
+			Expect(<-errB).To(HaveOccurred(), "the waiter gets an error, not a hung call")
+			Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+
+			// The reader is not wedged: the next call starts a fresh build.
+			feed, err := reader.Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.Source).NotTo(BeEmpty())
+			Expect(atomic.LoadInt32(&calls)).To(Equal(int32(2)))
+		},
+	)
 })

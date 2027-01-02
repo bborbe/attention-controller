@@ -11,8 +11,11 @@ import (
 type TabCarrier struct {
 	AcquireTypingStub        func(context.Context, string) (func(), bool)
 	acquireTypingMutex       sync.RWMutex
-	acquireTypingArgsForCall []TabCarrierAcquireTypingArgs
-	acquireTypingReturns     struct {
+	acquireTypingArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	acquireTypingReturns struct {
 		result1 func()
 		result2 bool
 	}
@@ -22,8 +25,13 @@ type TabCarrier struct {
 	}
 	ComposerHoldsJoinedLineStub        func(context.Context, *pkg.PaneDelivery, pkg.ComposerObservation, string) bool
 	composerHoldsJoinedLineMutex       sync.RWMutex
-	composerHoldsJoinedLineArgsForCall []TabCarrierComposerHoldsJoinedLineArgs
-	composerHoldsJoinedLineReturns     struct {
+	composerHoldsJoinedLineArgsForCall []struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+		arg3 pkg.ComposerObservation
+		arg4 string
+	}
+	composerHoldsJoinedLineReturns struct {
 		result1 bool
 	}
 	composerHoldsJoinedLineReturnsOnCall map[int]struct {
@@ -31,8 +39,10 @@ type TabCarrier struct {
 	}
 	ContinuationStub        func(string) ([]string, string, bool)
 	continuationMutex       sync.RWMutex
-	continuationArgsForCall []TabCarrierContinuationArgs
-	continuationReturns     struct {
+	continuationArgsForCall []struct {
+		arg1 string
+	}
+	continuationReturns struct {
 		result1 []string
 		result2 string
 		result3 bool
@@ -44,8 +54,12 @@ type TabCarrier struct {
 	}
 	DeliveryTargetStub        func(context.Context, string, pkg.DeliveryVerdict) (bool, string)
 	deliveryTargetMutex       sync.RWMutex
-	deliveryTargetArgsForCall []TabCarrierDeliveryTargetArgs
-	deliveryTargetReturns     struct {
+	deliveryTargetArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.DeliveryVerdict
+	}
+	deliveryTargetReturns struct {
 		result1 bool
 		result2 string
 	}
@@ -55,8 +69,13 @@ type TabCarrier struct {
 	}
 	DtachFallbackSocketStub        func(context.Context, pkg.DeliveryVerdict, string, string) (string, bool, bool)
 	dtachFallbackSocketMutex       sync.RWMutex
-	dtachFallbackSocketArgsForCall []TabCarrierDtachFallbackSocketArgs
-	dtachFallbackSocketReturns     struct {
+	dtachFallbackSocketArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.DeliveryVerdict
+		arg3 string
+		arg4 string
+	}
+	dtachFallbackSocketReturns struct {
 		result1 string
 		result2 bool
 		result3 bool
@@ -68,8 +87,11 @@ type TabCarrier struct {
 	}
 	LocateStub        func(context.Context, *pkg.PaneDelivery) (pkg.DeliveryVerdict, int, string)
 	locateMutex       sync.RWMutex
-	locateArgsForCall []TabCarrierLocateArgs
-	locateReturns     struct {
+	locateArgsForCall []struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+	}
+	locateReturns struct {
 		result1 pkg.DeliveryVerdict
 		result2 int
 		result3 string
@@ -81,8 +103,11 @@ type TabCarrier struct {
 	}
 	ObserveDeliveryComposerStub        func(context.Context, *pkg.PaneDelivery) (pkg.ComposerObservation, bool)
 	observeDeliveryComposerMutex       sync.RWMutex
-	observeDeliveryComposerArgsForCall []TabCarrierObserveDeliveryComposerArgs
-	observeDeliveryComposerReturns     struct {
+	observeDeliveryComposerArgsForCall []struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+	}
+	observeDeliveryComposerReturns struct {
 		result1 pkg.ComposerObservation
 		result2 bool
 	}
@@ -92,8 +117,11 @@ type TabCarrier struct {
 	}
 	SessionPaneStub        func(context.Context, string) pkg.SessionPaneResult
 	sessionPaneMutex       sync.RWMutex
-	sessionPaneArgsForCall []TabCarrierSessionPaneArgs
-	sessionPaneReturns     struct {
+	sessionPaneArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	sessionPaneReturns struct {
 		result1 pkg.SessionPaneResult
 	}
 	sessionPaneReturnsOnCall map[int]struct {
@@ -101,8 +129,13 @@ type TabCarrier struct {
 	}
 	TypeIntoPaneStub        func(context.Context, *pkg.PaneDelivery, string, bool) (pkg.DeliveryVerdict, string)
 	typeIntoPaneMutex       sync.RWMutex
-	typeIntoPaneArgsForCall []TabCarrierTypeIntoPaneArgs
-	typeIntoPaneReturns     struct {
+	typeIntoPaneArgsForCall []struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+		arg3 string
+		arg4 bool
+	}
+	typeIntoPaneReturns struct {
 		result1 pkg.DeliveryVerdict
 		result2 string
 	}
@@ -111,74 +144,16 @@ type TabCarrier struct {
 		result2 string
 	}
 	invocations      map[string][][]interface{}
-	callOrder        []string
 	invocationsMutex sync.RWMutex
-}
-
-// TabCarrierAcquireTypingArgs holds the arguments of one call to AcquireTyping.
-type TabCarrierAcquireTypingArgs struct {
-	Arg1 context.Context
-	Arg2 string
-}
-
-// TabCarrierComposerHoldsJoinedLineArgs holds the arguments of one call to ComposerHoldsJoinedLine.
-type TabCarrierComposerHoldsJoinedLineArgs struct {
-	Arg1 context.Context
-	Arg2 *pkg.PaneDelivery
-	Arg3 pkg.ComposerObservation
-	Arg4 string
-}
-
-// TabCarrierContinuationArgs holds the arguments of one call to Continuation.
-type TabCarrierContinuationArgs struct {
-	Arg1 string
-}
-
-// TabCarrierDeliveryTargetArgs holds the arguments of one call to DeliveryTarget.
-type TabCarrierDeliveryTargetArgs struct {
-	Arg1 context.Context
-	Arg2 string
-	Arg3 pkg.DeliveryVerdict
-}
-
-// TabCarrierDtachFallbackSocketArgs holds the arguments of one call to DtachFallbackSocket.
-type TabCarrierDtachFallbackSocketArgs struct {
-	Arg1 context.Context
-	Arg2 pkg.DeliveryVerdict
-	Arg3 string
-	Arg4 string
-}
-
-// TabCarrierLocateArgs holds the arguments of one call to Locate.
-type TabCarrierLocateArgs struct {
-	Arg1 context.Context
-	Arg2 *pkg.PaneDelivery
-}
-
-// TabCarrierObserveDeliveryComposerArgs holds the arguments of one call to ObserveDeliveryComposer.
-type TabCarrierObserveDeliveryComposerArgs struct {
-	Arg1 context.Context
-	Arg2 *pkg.PaneDelivery
-}
-
-// TabCarrierSessionPaneArgs holds the arguments of one call to SessionPane.
-type TabCarrierSessionPaneArgs struct {
-	Arg1 context.Context
-	Arg2 string
-}
-
-// TabCarrierTypeIntoPaneArgs holds the arguments of one call to TypeIntoPane.
-type TabCarrierTypeIntoPaneArgs struct {
-	Arg1 context.Context
-	Arg2 *pkg.PaneDelivery
-	Arg3 string
-	Arg4 bool
 }
 
 func (fake *TabCarrier) AcquireTyping(arg1 context.Context, arg2 string) (func(), bool) {
 	fake.acquireTypingMutex.Lock()
 	ret, specificReturn := fake.acquireTypingReturnsOnCall[len(fake.acquireTypingArgsForCall)]
-	fake.acquireTypingArgsForCall = append(fake.acquireTypingArgsForCall, TabCarrierAcquireTypingArgs{arg1, arg2})
+	fake.acquireTypingArgsForCall = append(fake.acquireTypingArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
 	stub := fake.AcquireTypingStub
 	fakeReturns := fake.acquireTypingReturns
 	fake.recordInvocation("AcquireTyping", []interface{}{arg1, arg2})
@@ -208,15 +183,7 @@ func (fake *TabCarrier) AcquireTypingArgsForCall(i int) (context.Context, string
 	fake.acquireTypingMutex.RLock()
 	defer fake.acquireTypingMutex.RUnlock()
 	argsForCall := fake.acquireTypingArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *TabCarrier) AcquireTypingArgs() []TabCarrierAcquireTypingArgs {
-	fake.acquireTypingMutex.RLock()
-	defer fake.acquireTypingMutex.RUnlock()
-	args := make([]TabCarrierAcquireTypingArgs, len(fake.acquireTypingArgsForCall))
-	copy(args, fake.acquireTypingArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *TabCarrier) AcquireTypingReturns(result1 func(), result2 bool) {
@@ -248,7 +215,12 @@ func (fake *TabCarrier) AcquireTypingReturnsOnCall(i int, result1 func(), result
 func (fake *TabCarrier) ComposerHoldsJoinedLine(arg1 context.Context, arg2 *pkg.PaneDelivery, arg3 pkg.ComposerObservation, arg4 string) bool {
 	fake.composerHoldsJoinedLineMutex.Lock()
 	ret, specificReturn := fake.composerHoldsJoinedLineReturnsOnCall[len(fake.composerHoldsJoinedLineArgsForCall)]
-	fake.composerHoldsJoinedLineArgsForCall = append(fake.composerHoldsJoinedLineArgsForCall, TabCarrierComposerHoldsJoinedLineArgs{arg1, arg2, arg3, arg4})
+	fake.composerHoldsJoinedLineArgsForCall = append(fake.composerHoldsJoinedLineArgsForCall, struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+		arg3 pkg.ComposerObservation
+		arg4 string
+	}{arg1, arg2, arg3, arg4})
 	stub := fake.ComposerHoldsJoinedLineStub
 	fakeReturns := fake.composerHoldsJoinedLineReturns
 	fake.recordInvocation("ComposerHoldsJoinedLine", []interface{}{arg1, arg2, arg3, arg4})
@@ -278,15 +250,7 @@ func (fake *TabCarrier) ComposerHoldsJoinedLineArgsForCall(i int) (context.Conte
 	fake.composerHoldsJoinedLineMutex.RLock()
 	defer fake.composerHoldsJoinedLineMutex.RUnlock()
 	argsForCall := fake.composerHoldsJoinedLineArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3, argsForCall.Arg4
-}
-
-func (fake *TabCarrier) ComposerHoldsJoinedLineArgs() []TabCarrierComposerHoldsJoinedLineArgs {
-	fake.composerHoldsJoinedLineMutex.RLock()
-	defer fake.composerHoldsJoinedLineMutex.RUnlock()
-	args := make([]TabCarrierComposerHoldsJoinedLineArgs, len(fake.composerHoldsJoinedLineArgsForCall))
-	copy(args, fake.composerHoldsJoinedLineArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
 }
 
 func (fake *TabCarrier) ComposerHoldsJoinedLineReturns(result1 bool) {
@@ -315,7 +279,9 @@ func (fake *TabCarrier) ComposerHoldsJoinedLineReturnsOnCall(i int, result1 bool
 func (fake *TabCarrier) Continuation(arg1 string) ([]string, string, bool) {
 	fake.continuationMutex.Lock()
 	ret, specificReturn := fake.continuationReturnsOnCall[len(fake.continuationArgsForCall)]
-	fake.continuationArgsForCall = append(fake.continuationArgsForCall, TabCarrierContinuationArgs{arg1})
+	fake.continuationArgsForCall = append(fake.continuationArgsForCall, struct {
+		arg1 string
+	}{arg1})
 	stub := fake.ContinuationStub
 	fakeReturns := fake.continuationReturns
 	fake.recordInvocation("Continuation", []interface{}{arg1})
@@ -345,15 +311,7 @@ func (fake *TabCarrier) ContinuationArgsForCall(i int) string {
 	fake.continuationMutex.RLock()
 	defer fake.continuationMutex.RUnlock()
 	argsForCall := fake.continuationArgsForCall[i]
-	return argsForCall.Arg1
-}
-
-func (fake *TabCarrier) ContinuationArgs() []TabCarrierContinuationArgs {
-	fake.continuationMutex.RLock()
-	defer fake.continuationMutex.RUnlock()
-	args := make([]TabCarrierContinuationArgs, len(fake.continuationArgsForCall))
-	copy(args, fake.continuationArgsForCall)
-	return args
+	return argsForCall.arg1
 }
 
 func (fake *TabCarrier) ContinuationReturns(result1 []string, result2 string, result3 bool) {
@@ -388,7 +346,11 @@ func (fake *TabCarrier) ContinuationReturnsOnCall(i int, result1 []string, resul
 func (fake *TabCarrier) DeliveryTarget(arg1 context.Context, arg2 string, arg3 pkg.DeliveryVerdict) (bool, string) {
 	fake.deliveryTargetMutex.Lock()
 	ret, specificReturn := fake.deliveryTargetReturnsOnCall[len(fake.deliveryTargetArgsForCall)]
-	fake.deliveryTargetArgsForCall = append(fake.deliveryTargetArgsForCall, TabCarrierDeliveryTargetArgs{arg1, arg2, arg3})
+	fake.deliveryTargetArgsForCall = append(fake.deliveryTargetArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.DeliveryVerdict
+	}{arg1, arg2, arg3})
 	stub := fake.DeliveryTargetStub
 	fakeReturns := fake.deliveryTargetReturns
 	fake.recordInvocation("DeliveryTarget", []interface{}{arg1, arg2, arg3})
@@ -418,15 +380,7 @@ func (fake *TabCarrier) DeliveryTargetArgsForCall(i int) (context.Context, strin
 	fake.deliveryTargetMutex.RLock()
 	defer fake.deliveryTargetMutex.RUnlock()
 	argsForCall := fake.deliveryTargetArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *TabCarrier) DeliveryTargetArgs() []TabCarrierDeliveryTargetArgs {
-	fake.deliveryTargetMutex.RLock()
-	defer fake.deliveryTargetMutex.RUnlock()
-	args := make([]TabCarrierDeliveryTargetArgs, len(fake.deliveryTargetArgsForCall))
-	copy(args, fake.deliveryTargetArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *TabCarrier) DeliveryTargetReturns(result1 bool, result2 string) {
@@ -458,7 +412,12 @@ func (fake *TabCarrier) DeliveryTargetReturnsOnCall(i int, result1 bool, result2
 func (fake *TabCarrier) DtachFallbackSocket(arg1 context.Context, arg2 pkg.DeliveryVerdict, arg3 string, arg4 string) (string, bool, bool) {
 	fake.dtachFallbackSocketMutex.Lock()
 	ret, specificReturn := fake.dtachFallbackSocketReturnsOnCall[len(fake.dtachFallbackSocketArgsForCall)]
-	fake.dtachFallbackSocketArgsForCall = append(fake.dtachFallbackSocketArgsForCall, TabCarrierDtachFallbackSocketArgs{arg1, arg2, arg3, arg4})
+	fake.dtachFallbackSocketArgsForCall = append(fake.dtachFallbackSocketArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.DeliveryVerdict
+		arg3 string
+		arg4 string
+	}{arg1, arg2, arg3, arg4})
 	stub := fake.DtachFallbackSocketStub
 	fakeReturns := fake.dtachFallbackSocketReturns
 	fake.recordInvocation("DtachFallbackSocket", []interface{}{arg1, arg2, arg3, arg4})
@@ -488,15 +447,7 @@ func (fake *TabCarrier) DtachFallbackSocketArgsForCall(i int) (context.Context, 
 	fake.dtachFallbackSocketMutex.RLock()
 	defer fake.dtachFallbackSocketMutex.RUnlock()
 	argsForCall := fake.dtachFallbackSocketArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3, argsForCall.Arg4
-}
-
-func (fake *TabCarrier) DtachFallbackSocketArgs() []TabCarrierDtachFallbackSocketArgs {
-	fake.dtachFallbackSocketMutex.RLock()
-	defer fake.dtachFallbackSocketMutex.RUnlock()
-	args := make([]TabCarrierDtachFallbackSocketArgs, len(fake.dtachFallbackSocketArgsForCall))
-	copy(args, fake.dtachFallbackSocketArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
 }
 
 func (fake *TabCarrier) DtachFallbackSocketReturns(result1 string, result2 bool, result3 bool) {
@@ -531,7 +482,10 @@ func (fake *TabCarrier) DtachFallbackSocketReturnsOnCall(i int, result1 string, 
 func (fake *TabCarrier) Locate(arg1 context.Context, arg2 *pkg.PaneDelivery) (pkg.DeliveryVerdict, int, string) {
 	fake.locateMutex.Lock()
 	ret, specificReturn := fake.locateReturnsOnCall[len(fake.locateArgsForCall)]
-	fake.locateArgsForCall = append(fake.locateArgsForCall, TabCarrierLocateArgs{arg1, arg2})
+	fake.locateArgsForCall = append(fake.locateArgsForCall, struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+	}{arg1, arg2})
 	stub := fake.LocateStub
 	fakeReturns := fake.locateReturns
 	fake.recordInvocation("Locate", []interface{}{arg1, arg2})
@@ -561,15 +515,7 @@ func (fake *TabCarrier) LocateArgsForCall(i int) (context.Context, *pkg.PaneDeli
 	fake.locateMutex.RLock()
 	defer fake.locateMutex.RUnlock()
 	argsForCall := fake.locateArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *TabCarrier) LocateArgs() []TabCarrierLocateArgs {
-	fake.locateMutex.RLock()
-	defer fake.locateMutex.RUnlock()
-	args := make([]TabCarrierLocateArgs, len(fake.locateArgsForCall))
-	copy(args, fake.locateArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *TabCarrier) LocateReturns(result1 pkg.DeliveryVerdict, result2 int, result3 string) {
@@ -604,7 +550,10 @@ func (fake *TabCarrier) LocateReturnsOnCall(i int, result1 pkg.DeliveryVerdict, 
 func (fake *TabCarrier) ObserveDeliveryComposer(arg1 context.Context, arg2 *pkg.PaneDelivery) (pkg.ComposerObservation, bool) {
 	fake.observeDeliveryComposerMutex.Lock()
 	ret, specificReturn := fake.observeDeliveryComposerReturnsOnCall[len(fake.observeDeliveryComposerArgsForCall)]
-	fake.observeDeliveryComposerArgsForCall = append(fake.observeDeliveryComposerArgsForCall, TabCarrierObserveDeliveryComposerArgs{arg1, arg2})
+	fake.observeDeliveryComposerArgsForCall = append(fake.observeDeliveryComposerArgsForCall, struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+	}{arg1, arg2})
 	stub := fake.ObserveDeliveryComposerStub
 	fakeReturns := fake.observeDeliveryComposerReturns
 	fake.recordInvocation("ObserveDeliveryComposer", []interface{}{arg1, arg2})
@@ -634,15 +583,7 @@ func (fake *TabCarrier) ObserveDeliveryComposerArgsForCall(i int) (context.Conte
 	fake.observeDeliveryComposerMutex.RLock()
 	defer fake.observeDeliveryComposerMutex.RUnlock()
 	argsForCall := fake.observeDeliveryComposerArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *TabCarrier) ObserveDeliveryComposerArgs() []TabCarrierObserveDeliveryComposerArgs {
-	fake.observeDeliveryComposerMutex.RLock()
-	defer fake.observeDeliveryComposerMutex.RUnlock()
-	args := make([]TabCarrierObserveDeliveryComposerArgs, len(fake.observeDeliveryComposerArgsForCall))
-	copy(args, fake.observeDeliveryComposerArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *TabCarrier) ObserveDeliveryComposerReturns(result1 pkg.ComposerObservation, result2 bool) {
@@ -674,7 +615,10 @@ func (fake *TabCarrier) ObserveDeliveryComposerReturnsOnCall(i int, result1 pkg.
 func (fake *TabCarrier) SessionPane(arg1 context.Context, arg2 string) pkg.SessionPaneResult {
 	fake.sessionPaneMutex.Lock()
 	ret, specificReturn := fake.sessionPaneReturnsOnCall[len(fake.sessionPaneArgsForCall)]
-	fake.sessionPaneArgsForCall = append(fake.sessionPaneArgsForCall, TabCarrierSessionPaneArgs{arg1, arg2})
+	fake.sessionPaneArgsForCall = append(fake.sessionPaneArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
 	stub := fake.SessionPaneStub
 	fakeReturns := fake.sessionPaneReturns
 	fake.recordInvocation("SessionPane", []interface{}{arg1, arg2})
@@ -704,15 +648,7 @@ func (fake *TabCarrier) SessionPaneArgsForCall(i int) (context.Context, string) 
 	fake.sessionPaneMutex.RLock()
 	defer fake.sessionPaneMutex.RUnlock()
 	argsForCall := fake.sessionPaneArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *TabCarrier) SessionPaneArgs() []TabCarrierSessionPaneArgs {
-	fake.sessionPaneMutex.RLock()
-	defer fake.sessionPaneMutex.RUnlock()
-	args := make([]TabCarrierSessionPaneArgs, len(fake.sessionPaneArgsForCall))
-	copy(args, fake.sessionPaneArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *TabCarrier) SessionPaneReturns(result1 pkg.SessionPaneResult) {
@@ -741,7 +677,12 @@ func (fake *TabCarrier) SessionPaneReturnsOnCall(i int, result1 pkg.SessionPaneR
 func (fake *TabCarrier) TypeIntoPane(arg1 context.Context, arg2 *pkg.PaneDelivery, arg3 string, arg4 bool) (pkg.DeliveryVerdict, string) {
 	fake.typeIntoPaneMutex.Lock()
 	ret, specificReturn := fake.typeIntoPaneReturnsOnCall[len(fake.typeIntoPaneArgsForCall)]
-	fake.typeIntoPaneArgsForCall = append(fake.typeIntoPaneArgsForCall, TabCarrierTypeIntoPaneArgs{arg1, arg2, arg3, arg4})
+	fake.typeIntoPaneArgsForCall = append(fake.typeIntoPaneArgsForCall, struct {
+		arg1 context.Context
+		arg2 *pkg.PaneDelivery
+		arg3 string
+		arg4 bool
+	}{arg1, arg2, arg3, arg4})
 	stub := fake.TypeIntoPaneStub
 	fakeReturns := fake.typeIntoPaneReturns
 	fake.recordInvocation("TypeIntoPane", []interface{}{arg1, arg2, arg3, arg4})
@@ -771,15 +712,7 @@ func (fake *TabCarrier) TypeIntoPaneArgsForCall(i int) (context.Context, *pkg.Pa
 	fake.typeIntoPaneMutex.RLock()
 	defer fake.typeIntoPaneMutex.RUnlock()
 	argsForCall := fake.typeIntoPaneArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3, argsForCall.Arg4
-}
-
-func (fake *TabCarrier) TypeIntoPaneArgs() []TabCarrierTypeIntoPaneArgs {
-	fake.typeIntoPaneMutex.RLock()
-	defer fake.typeIntoPaneMutex.RUnlock()
-	args := make([]TabCarrierTypeIntoPaneArgs, len(fake.typeIntoPaneArgsForCall))
-	copy(args, fake.typeIntoPaneArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
 }
 
 func (fake *TabCarrier) TypeIntoPaneReturns(result1 pkg.DeliveryVerdict, result2 string) {
@@ -818,18 +751,9 @@ func (fake *TabCarrier) Invocations() map[string][][]interface{} {
 	return copiedInvocations
 }
 
-func (fake *TabCarrier) CallOrder() []string {
-	fake.invocationsMutex.RLock()
-	defer fake.invocationsMutex.RUnlock()
-	order := make([]string, len(fake.callOrder))
-	copy(order, fake.callOrder)
-	return order
-}
-
 func (fake *TabCarrier) recordInvocation(key string, args []interface{}) {
 	fake.invocationsMutex.Lock()
 	defer fake.invocationsMutex.Unlock()
-	fake.callOrder = append(fake.callOrder, key)
 	if fake.invocations == nil {
 		fake.invocations = map[string][][]interface{}{}
 	}

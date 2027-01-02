@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: update github.com/bborbe/argument/v2 to v2.13.17, github.com/bborbe/boltkv to v1.18.4, github.com/bborbe/collection to v1.21.13, github.com/bborbe/errors to v1.7.5, github.com/bborbe/http to v1.29.4, github.com/bborbe/kv to v1.21.35, github.com/bborbe/log to v1.7.14, github.com/bborbe/metrics to v0.6.19, github.com/bborbe/run to v1.13.4, github.com/bborbe/sentry to v1.11.5, github.com/bborbe/service to v1.12.6, github.com/bborbe/time to v1.27.34, github.com/bborbe/validation to v1.5.16, github.com/getsentry/sentry-go to v0.50.1, github.com/onsi/ginkgo/v2 to v2.41.2, github.com/onsi/gomega to v1.47.8, github.com/prometheus/common to v0.75.0, go.etcd.io/bbolt to v1.5.1, golang.org/x/sys to v0.51.0, golang.org/x/text to v0.45.0
+
 ## v0.189.6
 
 - test: give rewritten fixtures an exact modification time, so the change-detection specs pass on kernels with coarse file times (Linux before 6.13)

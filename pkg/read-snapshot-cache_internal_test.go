@@ -117,7 +117,9 @@ var _ = Describe("decoded read snapshot", func() {
 		Expect(err).To(BeNil())
 		Expect(open2).To(HaveLen(1))
 		cached := snapshot(false)
-		Expect(cached).To(HaveLen(1), "a read after the open index exists must cache the decoded list")
+		Expect(
+			cached,
+		).To(HaveLen(1), "a read after the open index exists must cache the decoded list")
 
 		open3, err := store.Read(ctx)
 		Expect(err).To(BeNil())

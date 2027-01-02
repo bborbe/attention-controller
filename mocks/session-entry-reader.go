@@ -11,8 +11,11 @@ import (
 type SessionEntryReader struct {
 	SessionEntryStub        func(context.Context, string) (pkg.SessionEntry, bool)
 	sessionEntryMutex       sync.RWMutex
-	sessionEntryArgsForCall []SessionEntryReaderSessionEntryArgs
-	sessionEntryReturns     struct {
+	sessionEntryArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	sessionEntryReturns struct {
 		result1 pkg.SessionEntry
 		result2 bool
 	}
@@ -21,20 +24,16 @@ type SessionEntryReader struct {
 		result2 bool
 	}
 	invocations      map[string][][]interface{}
-	callOrder        []string
 	invocationsMutex sync.RWMutex
-}
-
-// SessionEntryReaderSessionEntryArgs holds the arguments of one call to SessionEntry.
-type SessionEntryReaderSessionEntryArgs struct {
-	Arg1 context.Context
-	Arg2 string
 }
 
 func (fake *SessionEntryReader) SessionEntry(arg1 context.Context, arg2 string) (pkg.SessionEntry, bool) {
 	fake.sessionEntryMutex.Lock()
 	ret, specificReturn := fake.sessionEntryReturnsOnCall[len(fake.sessionEntryArgsForCall)]
-	fake.sessionEntryArgsForCall = append(fake.sessionEntryArgsForCall, SessionEntryReaderSessionEntryArgs{arg1, arg2})
+	fake.sessionEntryArgsForCall = append(fake.sessionEntryArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
 	stub := fake.SessionEntryStub
 	fakeReturns := fake.sessionEntryReturns
 	fake.recordInvocation("SessionEntry", []interface{}{arg1, arg2})
@@ -64,15 +63,7 @@ func (fake *SessionEntryReader) SessionEntryArgsForCall(i int) (context.Context,
 	fake.sessionEntryMutex.RLock()
 	defer fake.sessionEntryMutex.RUnlock()
 	argsForCall := fake.sessionEntryArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *SessionEntryReader) SessionEntryArgs() []SessionEntryReaderSessionEntryArgs {
-	fake.sessionEntryMutex.RLock()
-	defer fake.sessionEntryMutex.RUnlock()
-	args := make([]SessionEntryReaderSessionEntryArgs, len(fake.sessionEntryArgsForCall))
-	copy(args, fake.sessionEntryArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *SessionEntryReader) SessionEntryReturns(result1 pkg.SessionEntry, result2 bool) {
@@ -111,18 +102,9 @@ func (fake *SessionEntryReader) Invocations() map[string][][]interface{} {
 	return copiedInvocations
 }
 
-func (fake *SessionEntryReader) CallOrder() []string {
-	fake.invocationsMutex.RLock()
-	defer fake.invocationsMutex.RUnlock()
-	order := make([]string, len(fake.callOrder))
-	copy(order, fake.callOrder)
-	return order
-}
-
 func (fake *SessionEntryReader) recordInvocation(key string, args []interface{}) {
 	fake.invocationsMutex.Lock()
 	defer fake.invocationsMutex.Unlock()
-	fake.callOrder = append(fake.callOrder, key)
 	if fake.invocations == nil {
 		fake.invocations = map[string][][]interface{}{}
 	}

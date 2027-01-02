@@ -166,7 +166,12 @@ type inboxPanes struct {
 	typing *int
 }
 
-func (inboxPanes) TypeIntoPane(context.Context, *PaneDelivery, string, bool) (DeliveryVerdict, string) {
+func (inboxPanes) TypeIntoPane(
+	context.Context,
+	*PaneDelivery,
+	string,
+	bool,
+) (DeliveryVerdict, string) {
 	defer GinkgoRecover()
 	Fail("the inbox carrier must never type")
 	return "", ""
@@ -199,7 +204,12 @@ func (s inboxSessions) SessionEntry(context.Context, string) (SessionEntry, bool
 
 type inboxGuard bool
 
-func (g inboxGuard) DeliveryAnswerStillWaiting(context.Context, *PaneDelivery) bool { return bool(g) }
+func (g inboxGuard) DeliveryAnswerStillWaiting(
+	context.Context,
+	*PaneDelivery,
+) bool {
+	return bool(g)
+}
 
 var _ = Describe("inbox carrier", func() {
 	var (
@@ -238,7 +248,10 @@ var _ = Describe("inbox carrier", func() {
 			asked = answer()
 			asked.SessionID = oldID
 			wrapper.old = map[string][]SessionInboxItem{}
-			carrier.TabCarrier = inboxPanes{chain: []string{oldID, inboxCarrierSession}, current: inboxCarrierSession}
+			carrier.TabCarrier = inboxPanes{
+				chain:   []string{oldID, inboxCarrierSession},
+				current: inboxCarrierSession,
+			}
 		})
 
 		It("gets the answer under the id it goes on under", func() {
@@ -266,7 +279,9 @@ var _ = Describe("inbox carrier", func() {
 		)
 
 		It("sends an answer with another text than the old id has", func() {
-			wrapper.old[oldID] = []SessionInboxItem{{ID: "old", Text: "something else", State: SessionInboxDelivered}}
+			wrapper.old[oldID] = []SessionInboxItem{
+				{ID: "old", Text: "something else", State: SessionInboxDelivered},
+			}
 			verdict, _ := carrier.TypeIntoPane(ctx, asked, "yes", false)
 			Expect(verdict).To(Equal(DeliveryBusy))
 			Expect(wrapper.texts()).To(HaveLen(1))
@@ -281,7 +296,9 @@ var _ = Describe("inbox carrier", func() {
 
 		It("finds a line it had handed to the old id", func() {
 			asked.InboxItemID = "old"
-			wrapper.old[oldID] = []SessionInboxItem{{ID: "old", Text: "/compact", State: SessionInboxRan}}
+			wrapper.old[oldID] = []SessionInboxItem{
+				{ID: "old", Text: "/compact", State: SessionInboxRan},
+			}
 			verdict, _ := carrier.TypeIntoPane(ctx, asked, "/compact", true)
 			Expect(verdict).To(Equal(DeliveryOK))
 			Expect(wrapper.bodies).To(BeEmpty())
@@ -353,7 +370,9 @@ var _ = Describe("inbox carrier", func() {
 		}
 		Expect(wrapper.texts()).To(Equal([]string{renderBoardAnswerLine(answer(), "yes", false)}))
 		Expect(wrapper.bodies[0]).To(HaveKeyWithValue("answer_id", "answer-1"))
-		Expect(wrapper.bodies[0]).To(HaveKeyWithValue("expires_in_seconds", BeNumerically("==", 300)))
+		Expect(
+			wrapper.bodies[0],
+		).To(HaveKeyWithValue("expires_in_seconds", BeNumerically("==", 300)))
 
 		wrapper.set(func(w *inboxWrapper) { w.items[0].State = SessionInboxDelivered })
 		verdict, _ := carrier.TypeIntoPane(ctx, answer(), "yes", false)
@@ -404,37 +423,55 @@ var _ = Describe("inbox carrier", func() {
 		Expect(line).To(HaveSuffix("attention-ask poll card) " + answer().marker()))
 	})
 
-	It("keeps a shortened manager answer within the limit when its text ends in whitespace", func() {
-		delivery := answer()
-		delivery.Answerer = ManagerAnswerer
-		_, _ = carrier.TypeIntoPane(ctx, delivery, strings.Repeat("ä", 1950)+"\n\n   \n", false)
-		line := wrapper.texts()[0]
-		Expect(utf8.RuneCountInString(line)).To(BeNumerically("<=", inboxTextLimit))
-		Expect(line).To(HavePrefix(ManagerAnswerPrefix))
-		Expect(line).To(HaveSuffix("attention-ask poll card) " + delivery.marker()))
-	})
+	It(
+		"keeps a shortened manager answer within the limit when its text ends in whitespace",
+		func() {
+			delivery := answer()
+			delivery.Answerer = ManagerAnswerer
+			_, _ = carrier.TypeIntoPane(ctx, delivery, strings.Repeat("ä", 1950)+"\n\n   \n", false)
+			line := wrapper.texts()[0]
+			Expect(utf8.RuneCountInString(line)).To(BeNumerically("<=", inboxTextLimit))
+			Expect(line).To(HavePrefix(ManagerAnswerPrefix))
+			Expect(line).To(HaveSuffix("attention-ask poll card) " + delivery.marker()))
+		},
+	)
 
 	It("hands a wake over once and sends the same wake again when asked again", func() {
 		for range 2 {
-			verdict, _ := carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: inboxCarrierSession}, "attention gate: a", true)
+			verdict, _ := carrier.TypeIntoPane(
+				ctx,
+				&PaneDelivery{SessionID: inboxCarrierSession},
+				"attention gate: a",
+				true,
+			)
 			Expect(verdict).To(Equal(DeliveryOK))
 		}
 		Expect(wrapper.texts()).To(Equal([]string{"attention gate: a", "attention gate: a"}))
 	})
 
-	It("sends a wake again when its response was cut off — a repeated wake is better than a lost one", func() {
-		wrapper.set(func(w *inboxWrapper) { w.cutOff = true })
-		delivery := &PaneDelivery{SessionID: inboxCarrierSession}
-		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "attention gate: a", true)
-		Expect(verdict).To(Equal(DeliveryRetry))
-		wrapper.set(func(w *inboxWrapper) { w.cutOff = false })
-		// The wake job keeps only the line; a bare line has no idempotency key, so it
-		// is sent again rather than matched against an older identical line.
-		verdict, _ = carrier.TypeIntoPane(ctx,
-			&PaneDelivery{SessionID: inboxCarrierSession, PendingLine: delivery.PendingLine}, "attention gate: a", true)
-		Expect(verdict).To(Equal(DeliveryOK))
-		Expect(wrapper.texts()).To(Equal([]string{"attention gate: a", "attention gate: a"}))
-	})
+	It(
+		"sends a wake again when its response was cut off — a repeated wake is better than a lost one",
+		func() {
+			wrapper.set(func(w *inboxWrapper) { w.cutOff = true })
+			delivery := &PaneDelivery{SessionID: inboxCarrierSession}
+			verdict, _ := carrier.TypeIntoPane(ctx, delivery, "attention gate: a", true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			wrapper.set(func(w *inboxWrapper) { w.cutOff = false })
+			// The wake job keeps only the line; a bare line has no idempotency key, so it
+			// is sent again rather than matched against an older identical line.
+			verdict, _ = carrier.TypeIntoPane(
+				ctx,
+				&PaneDelivery{
+					SessionID:   inboxCarrierSession,
+					PendingLine: delivery.PendingLine,
+				},
+				"attention gate: a",
+				true,
+			)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(wrapper.texts()).To(Equal([]string{"attention gate: a", "attention gate: a"}))
+		},
+	)
 
 	It("does not queue a waiting command twice when its response was cut off", func() {
 		wrapper.set(func(w *inboxWrapper) { w.cutOff = true })
@@ -442,7 +479,12 @@ var _ = Describe("inbox carrier", func() {
 		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "/compact", true)
 		Expect(verdict).To(Equal(DeliveryRetry))
 		wrapper.set(func(w *inboxWrapper) { w.cutOff = false })
-		verdict, _ = carrier.TypeIntoPane(ctx, &PaneDelivery{SessionID: inboxCarrierSession}, "/compact", true)
+		verdict, _ = carrier.TypeIntoPane(
+			ctx,
+			&PaneDelivery{SessionID: inboxCarrierSession},
+			"/compact",
+			true,
+		)
 		Expect(verdict).To(Equal(DeliveryBusy))
 		Expect(wrapper.texts()).To(Equal([]string{"/compact"}))
 	})

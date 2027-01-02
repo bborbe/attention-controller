@@ -196,33 +196,40 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 	// (`bash-denied-path`, `tier-error`) before the close, overwriting the
 	// attempt carrier — `heldCarrierOf(attempt)` no longer reads `tier-manager`
 	// and the guard fails open. The tier-manager hold must survive a re-hold.
-	It("still refuses when a later hold under another rule overwrote the tier-manager hold", func() {
-		item := pushPermission("close-rehold-other-rule")
-		holdForManager(item)
-		_, err := store.RecordAttempt(ctx, item.ItemID, "bash-denied-path", pkg.HeldOutcome, "")
-		Expect(err).To(BeNil())
+	It(
+		"still refuses when a later hold under another rule overwrote the tier-manager hold",
+		func() {
+			item := pushPermission("close-rehold-other-rule")
+			holdForManager(item)
+			_, err := store.RecordAttempt(ctx, item.ItemID, "bash-denied-path", pkg.HeldOutcome, "")
+			Expect(err).To(BeNil())
 
-		_, err = store.Close(ctx, item.ItemID, "", nil)
-		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
+			_, err = store.Close(ctx, item.ItemID, "", nil)
+			Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
 
-		got, getErr := store.Get(ctx, item.ItemID)
-		Expect(getErr).To(BeNil())
-		Expect(got.State).To(Equal(pkg.OpenState))
+			got, getErr := store.Get(ctx, item.ItemID)
+			Expect(getErr).To(BeNil())
+			Expect(got.State).To(Equal(pkg.OpenState))
 
-		// The deadline arm: past expires_at an arm-less close is still refused,
-		// and only a reason-bearing close retires the gate.
-		Expect(got.ExpiresAt).NotTo(BeNil())
-		now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
-		_, err = store.Close(ctx, item.ItemID, "", nil)
-		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
-		still, stillErr := store.Get(ctx, item.ItemID)
-		Expect(stillErr).To(BeNil())
-		Expect(still.State).To(Equal(pkg.OpenState))
-		closed, closeErr := store.CloseWithReason(ctx, item.ItemID, pkg.QuestionClosedCloseReason)
-		Expect(closeErr).To(BeNil())
-		Expect(closed.State).To(Equal(pkg.ClosedState))
-		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
-	})
+			// The deadline arm: past expires_at an arm-less close is still refused,
+			// and only a reason-bearing close retires the gate.
+			Expect(got.ExpiresAt).NotTo(BeNil())
+			now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
+			_, err = store.Close(ctx, item.ItemID, "", nil)
+			Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
+			still, stillErr := store.Get(ctx, item.ItemID)
+			Expect(stillErr).To(BeNil())
+			Expect(still.State).To(Equal(pkg.OpenState))
+			closed, closeErr := store.CloseWithReason(
+				ctx,
+				item.ItemID,
+				pkg.QuestionClosedCloseReason,
+			)
+			Expect(closeErr).To(BeNil())
+			Expect(closed.State).To(Equal(pkg.ClosedState))
+			Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
+		},
+	)
 
 	// Residual mechanism 2 (measured 2026-12-21, 3 of 15 premature closes): the
 	// arm-less close can arrive before the first `hold_routine_gate
@@ -268,43 +275,50 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 	// the arm-less close arrived while `attempt == nil` and the guard failed
 	// open. A headless gate is refused until its first hold lands, however long
 	// the classification takes.
-	It("refuses an arm-less close of a headless gate before the first hold past the routine settle window", func() {
-		item, err := store.Push(ctx, pkg.PushRequest{
-			ProducerID:      "session-a",
-			ProducerKind:    pkg.SessionProducerKind,
-			ProvenanceClass: pkg.HookProvenanceClass,
-			WorkerMode:      pkg.HeadlessWorkerMode,
-			LivenessRef:     pkg.LivenessRef("session:session-a"),
-			DedupKey:        "close-headless-before-first-hold",
-			InterruptClass:  "approve",
-			Payload:         "deploy prod?",
-			AnswerMechanism: pkg.PermissionAnswerMechanism,
-		})
-		Expect(err).To(BeNil())
+	It(
+		"refuses an arm-less close of a headless gate before the first hold past the routine settle window",
+		func() {
+			item, err := store.Push(ctx, pkg.PushRequest{
+				ProducerID:      "session-a",
+				ProducerKind:    pkg.SessionProducerKind,
+				ProvenanceClass: pkg.HookProvenanceClass,
+				WorkerMode:      pkg.HeadlessWorkerMode,
+				LivenessRef:     pkg.LivenessRef("session:session-a"),
+				DedupKey:        "close-headless-before-first-hold",
+				InterruptClass:  "approve",
+				Payload:         "deploy prod?",
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+			})
+			Expect(err).To(BeNil())
 
-		// A minute after creation — well past routineGatePreHoldWindow (8 s) and
-		// before the first hold (measured up to 61 s).
-		now = libtime.DateTime(time.Time(item.CreatedAt).Add(time.Minute))
+			// A minute after creation — well past routineGatePreHoldWindow (8 s) and
+			// before the first hold (measured up to 61 s).
+			now = libtime.DateTime(time.Time(item.CreatedAt).Add(time.Minute))
 
-		_, err = store.Close(ctx, item.ItemID, "", nil)
-		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
+			_, err = store.Close(ctx, item.ItemID, "", nil)
+			Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
 
-		got, getErr := store.Get(ctx, item.ItemID)
-		Expect(getErr).To(BeNil())
-		Expect(got.State).To(Equal(pkg.OpenState))
+			got, getErr := store.Get(ctx, item.ItemID)
+			Expect(getErr).To(BeNil())
+			Expect(got.State).To(Equal(pkg.OpenState))
 
-		// The deadline arm: still open at its deadline, and only a reason-bearing
-		// close retires the gate.
-		Expect(got.ExpiresAt).NotTo(BeNil())
-		now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
-		still, stillErr := store.Get(ctx, item.ItemID)
-		Expect(stillErr).To(BeNil())
-		Expect(still.State).To(Equal(pkg.OpenState))
-		closed, closeErr := store.CloseWithReason(ctx, item.ItemID, pkg.QuestionClosedCloseReason)
-		Expect(closeErr).To(BeNil())
-		Expect(closed.State).To(Equal(pkg.ClosedState))
-		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
-	})
+			// The deadline arm: still open at its deadline, and only a reason-bearing
+			// close retires the gate.
+			Expect(got.ExpiresAt).NotTo(BeNil())
+			now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
+			still, stillErr := store.Get(ctx, item.ItemID)
+			Expect(stillErr).To(BeNil())
+			Expect(still.State).To(Equal(pkg.OpenState))
+			closed, closeErr := store.CloseWithReason(
+				ctx,
+				item.ItemID,
+				pkg.QuestionClosedCloseReason,
+			)
+			Expect(closeErr).To(BeNil())
+			Expect(closed.State).To(Equal(pkg.ClosedState))
+			Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
+		},
+	)
 
 	// The paired control: once the first hold lands under another rule the
 	// headless gate is no longer waiting for its classification and stays
